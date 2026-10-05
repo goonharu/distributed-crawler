@@ -1,4 +1,20 @@
 // Fetching URL and classifying response
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use reqwest::{redirect, Client};
+
+/// AGENT HEADER = identify the crawler by name and version.
+/// Since reqwest doesn't get send User-Agent by default.
+const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+/// fail fast on dead hosts, on stalled transfers, and on anything endless.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// HTML bodies are read up to this many bytes.
+const MAX_HTML_BYTES: usize = 50 * 1024 * 1024;
+/// wait this long before retry 1 and retry 2.
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(1)];
 
 /// What we learn from requesting one URL.
 /// We want enum instead of Result because we don't want to give errors for a bad URL, since it is not our feature.
@@ -12,4 +28,15 @@ pub enum FetchOutcome {
     Redirect { location: String },
     /// Anything else: 4xx/5xx, timeout, connection error, 3xx without `Location`.
     Broken { reason: String },
+}
+
+pub fn build_client() -> Result<Client> {
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .redirect(redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .timeout(TOTAL_TIMEOUT)
+        .build()
+        .context("building the HTTP client")
 }
