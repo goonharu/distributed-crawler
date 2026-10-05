@@ -8,3 +8,5 @@ name = "crawl"            # the command you type
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1.0.104"
+url = "2.5.8"
