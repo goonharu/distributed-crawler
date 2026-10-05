@@ -295,3 +295,22 @@ identical on every run (HashMap iteration order is random).
   "latency more troublesome than bandwidth" (Lecture 5).
 - Bodies decoded as UTF-8 (lossy); non-UTF-8 pages may count slightly
   differently (README note).
+
+---
+
+## Decision 13 — Adaptive header timeouts (TCP-style)
+
+The wait for response **headers** adapts per host, using TCP's RTO algorithm
+(RFC 6298): SRTT/RTTVAR as EWMAs (α = 1/8, β = 1/4), timeout = SRTT + 4·RTTVAR.
+Guardrails:
+1. Only time-to-headers is adaptive; the body keeps the fixed idle (30 s)
+   and total (120 s) limits, so large pages are never cut by the estimate.
+2. Clamped to [2 s, 30 s]; unmeasured hosts use 30 s.
+3. Doubles on each retry (like TCP's backoff), capped at 30 s.
+Per-host table (one per node, in memory, behind a std `Mutex` never held
+across `.await`). Timed-out attempts are not sampled (Karn's algorithm).
+**Considered:** fixed timeouts only · adaptive with guardrails ✅ · adaptive
+with no hard limits (unbounded).
+**Why:** a stalled request no longer blocks a BFS round for 120 s
+(mitigates the straggler cost of Decision 1), while the guardrails keep
+false timeouts unlikely, protecting "same answer for any N".
