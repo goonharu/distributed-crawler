@@ -1,6 +1,6 @@
 // Crawl statistics
-
 use std::collections::HashMap;
+use std::fmt;
 
 /// The result of one crawl jon.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -35,6 +35,22 @@ impl WebStats {
     }
 }
 
+impl fmt::Display for WebStats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "files: {}   extensions: {}   words: {}",
+            self.num_files, self.num_exts, self.total_word_count
+        )?;
+        let exts: Vec<String> = self
+            .sorted_exts()
+            .into_iter()
+            .map(|(ext, count)| format!("{ext} {count}"))
+            .collect();
+        write!(f, "  {}", exts.join("   "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +80,19 @@ mod tests {
         assert_eq!(
             stats.sorted_exts(),
             vec![("html", 3), ("png", 2), ("jpeg", 1), ("jpg", 1)]
+        );
+    }
+
+    #[test]
+    fn displays_summary_and_extensions() {
+        let mut stats = WebStats::default();
+        stats.record_file("html", 120);
+        stats.record_file("html", 30);
+        stats.record_file("jpg", 0);
+        stats.record_file("jpeg", 0);
+        assert_eq!(
+            stats.to_string(),
+            "files: 4   extensions: 3   words: 150\n  html 2   jpeg 1   jpg 1"
         );
     }
 }
