@@ -216,6 +216,30 @@ advance(job, k):
 
 ---
 
+## Decision 7 — Project structure: **one package, library + binary**
+
+`src/lib.rs` holds all crawler logic; `src/main.rs` is a thin CLI layer that calls
+into the library. Package `distributed-crawler`, binary `crawl` (`[[bin]]` in
+Cargo.toml).
+
+**Considered:** single binary crate (no integration tests) · lib + bin ·
+Cargo workspace (overkill for one binary).
+
+**Why:** the most common layout at this size; keeps CLI parsing separate from
+crawler logic; `tests/` can import the library for the "same answer for any N" check.
+
+---
+
+## Decision 8 — Git workflow: **GitHub flow**
+
+`main` always builds and works. Each roadmap step or feature gets a short-lived
+branch (e.g. `single-process`), merged into `main` via a pull request
+when it works. Small, focused commits with descriptive messages.
+
+**Considered:** GitHub flow · git flow (`develop` branch; too heavy solo) ·
+commit straight to `main` (shows no branching).
+---
+
 ## Still open (implementation-level, decide while coding)
 - How partial stats are stored in Redis (`INCRBY` / `HINCRBY` per job) and when
   `WebStats` is assembled
@@ -223,3 +247,70 @@ advance(job, k):
 - What `status` shows (crawled / frontier / in flight) and how `-f` polls
 - `application/xhtml+xml`: HTML or not?
 - Exact word-splitting rule ("strings that begin with a–z")
+
+
+## Decision 9 — Error handling: **anyhow**
+
+Fallible functions return `anyhow::Result<T>`; errors get context with
+`.context()` / `.with_context()`; `bail!` for our own error conditions.
+**Considered:** anyhow ✅ · thiserror (custom enum; more boilerplate) ·
+`Box<dyn Error>` (no context, `Send` pitfalls with tokio).
+**Why:** we rarely need to match on error kinds; a failed fetch just means
+"broken link, move on".
+
+---
+
+## Decision 10 — Word counting
+
+- **10A:** only text nodes count (tags, attributes, comments excluded by
+  construction); text inside `script`, `style`, `noscript` is skipped.
+- **10B:** lowercase the text, split into words with Unicode UAX #29
+  (`unicode-segmentation`'s `unicode_words()`, the same rules as Lucene /
+  Elasticsearch / browsers), count words whose first character is `a–z`.
+  Words are counted per text node, so adjacent elements never merge words.
+**Considered (10B):** whitespace split (`wc -w` style; loses words after
+punctuation) · runs of a–z only (splits `don't`, truncates `café`) ·
+hand-written letters/digits/apostrophe rule · UAX #29 ✅
+
+## Decision 11 — Stats output: **count descending, ties alphabetical**
+
+`Display` for `WebStats` prints a summary line, then extensions on one line
+sorted by count (highest first), ties broken alphabetically, so output is
+identical on every run (HashMap iteration order is random).
+**Considered:** count desc ✅ · alphabetical · one extension per line.
+
+## Decision 12 — Fetch behaviour
+
+- **12A Timeouts:** connect 10 s, read (idle) 30 s, total 120 s. Every URL
+  finishes in bounded time, so every `DECR` happens and no round hangs.
+  Handles fail-slow servers (Lecture 2).
+- **12B Retries:** up to 2 retries (0.5 s, then 1 s backoff) for transport
+  errors, timeouts and 5xx; 4xx never retried. This is best-effort RPC
+  (Lecture 5), safe because GET is read-only. **Redis commands are never
+  retried** (DECR/SADD are not idempotent; at-most-once issues).
+- **12C HTML:** `Content-Type` of `text/html` or `application/xhtml+xml`;
+  missing Content-Type = not HTML.
+- **12D User-Agent:** `distributed-crawler/0.1 (course project)`.
+- One shared `reqwest::Client` (cloned per worker) reuses connections:
+  "latency more troublesome than bandwidth" (Lecture 5).
+- Bodies decoded as UTF-8 (lossy); non-UTF-8 pages may count slightly
+  differently (README note).
+
+---
+
+## Decision 13 — Adaptive header timeouts (TCP-style)
+
+The wait for response **headers** adapts per host, using TCP's RTO algorithm
+(RFC 6298): SRTT/RTTVAR as EWMAs (α = 1/8, β = 1/4), timeout = SRTT + 4·RTTVAR.
+Guardrails:
+1. Only time-to-headers is adaptive; the body keeps the fixed idle (30 s)
+   and total (120 s) limits, so large pages are never cut by the estimate.
+2. Clamped to [2 s, 30 s]; unmeasured hosts use 30 s.
+3. Doubles on each retry (like TCP's backoff), capped at 30 s.
+Per-host table (one per node, in memory, behind a std `Mutex` never held
+across `.await`). Timed-out attempts are not sampled (Karn's algorithm).
+**Considered:** fixed timeouts only · adaptive with guardrails ✅ · adaptive
+with no hard limits (unbounded).
+**Why:** a stalled request no longer blocks a BFS round for 120 s
+(mitigates the straggler cost of Decision 1), while the guardrails keep
+false timeouts unlikely, protecting "same answer for any N".
