@@ -119,6 +119,25 @@ async fn fetch_once(client: &Client, url: &Url) -> Attempt {
     }
 }
 
+/// Fetch a URL
+pub async fn fetch(client: &Client, url: &Url) -> FetchOutcome {
+    let mut last_reason = String::new();
+    // 3 attempts: the first one, plus two retries with delays.
+    for attempt in 0..=RETRY_DELAYS.len() {
+        if attempt > 0 {
+            // wait before retrying
+            tokio::time::sleep(RETRY_DELAYS[attempt - 1]).await;
+        }
+        match fetch_once(client, url).await {
+            Attempt::Done(outcome) => return outcome,
+            Attempt::Retry(reason) => last_reason = reason,
+        }
+    }
+    FetchOutcome::Broken {
+        reason: format!("{last_reason} (after {} retries)", RETRY_DELAYS.len()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +157,19 @@ mod tests {
         assert!(!is_html(&headers_with("image/png")));
         assert!(!is_html(&headers_with("text/plain")));
         assert!(!is_html(&header::HeaderMap::new()));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs network access"]
+    async fn fetches_a_real_page() {
+        let client = build_client().unwrap();
+        let url = Url::parse("https://example.com/").unwrap();
+        match fetch(&client, &url).await {
+            FetchOutcome::Html { body, truncated } => {
+                assert!(body.contains("Example Domain"));
+                assert!(!truncated);
+            }
+            other => panic!("expected Html, got {other:?}"),
+        }
     }
 }
