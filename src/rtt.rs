@@ -1,4 +1,6 @@
 // Adaptive per-host response timeouts
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Guradrail: never wait less than this for headers...
@@ -37,6 +39,41 @@ impl Estimate {
     }
 }
 
+/// Per-host estimates, shared by every worker in this node.
+#[derive(Debug, Default)]
+pub struct RttTable {
+    // why normal mutex and not tokio mutex?
+    // docs say never hold the lock across an await
+    // we don't do that, so normal mutex is fine and faster
+    // tokio mutex is for when u must wait while holding the lock across an await
+    hosts: Mutex<HashMap<String, Estimate>>,
+}
+
+impl RttTable {
+    /// Header timeout for this host on this attempt ( 0 = first try).
+    /// Guardrail : doubles on each retry, never above MAX_TIMEOUT.
+    pub fn timeout_for(&self, host: &str, attempt: u32) -> Duration {
+        let base = self
+            .hosts
+            .lock()
+            .expect("RTT table lock poisoned")
+            .get(host)
+            .map_or(MAX_TIMEOUT, Estimate::timeout);
+        (base * 2u32.pow(attempt)).min(MAX_TIMEOUT)
+    }
+
+    /// Record how long this host took to send response headers.
+    pub fn record(&self, host: &str, elapsed: Duration) {
+        let sample = elapsed.as_secs_f64();
+        self.hosts
+            .lock()
+            .expect("RTT table lock poisoned")
+            .entry(host.to_owned())
+            .and_modify(|e| e.update(sample))
+            .or_insert_with(|| Estimate::first(sample));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +108,21 @@ mod tests {
         }
         let t = e.timeout().as_secs_f64();
         assert!(t > 10.0 && t < 10.01, "got {t}");
+    }
+
+    #[test]
+    fn table_is_per_host_and_doubles_on_retry() {
+        let table = RttTable::default();
+        // unmeasured host → ceiling on every attempt
+        assert_eq!(table.timeout_for("slow.example", 0), MAX_TIMEOUT);
+
+        // a fast host: 0.5 s → estimate 1.5 s → floor 2 s, then 4 s, then 8 s
+        table.record("fast.example", Duration::from_millis(500));
+        assert_eq!(table.timeout_for("fast.example", 0), Duration::from_secs(2));
+        assert_eq!(table.timeout_for("fast.example", 1), Duration::from_secs(4));
+        assert_eq!(table.timeout_for("fast.example", 2), Duration::from_secs(8));
+
+        // other hosts are unaffected
+        assert_eq!(table.timeout_for("slow.example", 0), MAX_TIMEOUT);
     }
 }
