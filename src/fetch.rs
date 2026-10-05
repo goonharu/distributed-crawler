@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use reqwest::{header, redirect, Client};
+use reqwest::{header, redirect, Client, Response};
 
 /// AGENT HEADER = identify the crawler by name and version.
 /// Since reqwest doesn't get send User-Agent by default.
@@ -41,6 +41,8 @@ pub fn build_client() -> Result<Client> {
         .context("building the HTTP client")
 }
 
+/// HTML means `text/html` or `application/xhtml+xml`, case-insensitive, ignoring any `; charset=...`.
+/// A missing or unparsable `Content-Type` is not HTML.
 fn is_html(headers: &header::HeaderMap) -> bool {
     let Some(value) = headers.get(header::CONTENT_TYPE) else {
         return false;
@@ -55,6 +57,21 @@ fn is_html(headers: &header::HeaderMap) -> bool {
         .trim()
         .to_ascii_lowercase();
     mime == "text/html" || mime == "application/xhtml+xml"
+}
+
+/// Read a response body in chunks, stopping at exactly `cap` bytes.
+/// Returns the body and whether we had to stop early.
+async fn read_capped(mut resp: Response, cap: usize) -> reqwest::Result<(Vec<u8>, bool)> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        let room = cap - body.len();
+        if chunk.len() > room {
+            body.extend_from_slice(&chunk[..room]);
+            return Ok((body, true));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((body, false))
 }
 
 #[cfg(test)]
