@@ -278,3 +278,20 @@ hand-written letters/digits/apostrophe rule · UAX #29 ✅
 sorted by count (highest first), ties broken alphabetically, so output is
 identical on every run (HashMap iteration order is random).
 **Considered:** count desc ✅ · alphabetical · one extension per line.
+
+## Decision 12 — Fetch behaviour
+
+- **12A Timeouts:** connect 10 s, read (idle) 30 s, total 120 s. Every URL
+  finishes in bounded time, so every `DECR` happens and no round hangs.
+  Handles fail-slow servers (Lecture 2).
+- **12B Retries:** up to 2 retries (0.5 s, then 1 s backoff) for transport
+  errors, timeouts and 5xx; 4xx never retried. This is best-effort RPC
+  (Lecture 5), safe because GET is read-only. **Redis commands are never
+  retried** (DECR/SADD are not idempotent; at-most-once issues).
+- **12C HTML:** `Content-Type` of `text/html` or `application/xhtml+xml`;
+  missing Content-Type = not HTML.
+- **12D User-Agent:** `distributed-crawler/0.1 (course project)`.
+- One shared `reqwest::Client` (cloned per worker) reuses connections:
+  "latency more troublesome than bandwidth" (Lecture 5).
+- Bodies decoded as UTF-8 (lossy); non-UTF-8 pages may count slightly
+  differently (README note).
