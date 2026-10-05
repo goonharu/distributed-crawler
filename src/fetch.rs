@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use reqwest::{redirect, Client};
+use reqwest::{header, redirect, Client};
 
 /// AGENT HEADER = identify the crawler by name and version.
 /// Since reqwest doesn't get send User-Agent by default.
@@ -39,4 +39,42 @@ pub fn build_client() -> Result<Client> {
         .timeout(TOTAL_TIMEOUT)
         .build()
         .context("building the HTTP client")
+}
+
+fn is_html(headers: &header::HeaderMap) -> bool {
+    let Some(value) = headers.get(header::CONTENT_TYPE) else {
+        return false;
+    };
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    let mime = value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    mime == "text/html" || mime == "application/xhtml+xml"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers_with(content_type: &str) -> header::HeaderMap {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn recognises_html() {
+        assert!(is_html(&headers_with("text/html")));
+        assert!(is_html(&headers_with("text/html; charset=UTF-8")));
+        assert!(is_html(&headers_with("TEXT/HTML")));
+        assert!(is_html(&headers_with("application/xhtml+xml")));
+        assert!(!is_html(&headers_with("image/png")));
+        assert!(!is_html(&headers_with("text/plain")));
+        assert!(!is_html(&header::HeaderMap::new()));
+    }
 }
