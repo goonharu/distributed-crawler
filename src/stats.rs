@@ -23,6 +23,16 @@ impl WebStats {
         self.num_exts = self.ext_counts.len();
         self.total_word_count += words;
     }
+
+    pub fn sorted_exts(&self) -> Vec<(&str, usize)> {
+        let mut exts: Vec<(&str, usize)> = self
+            .ext_counts
+            .iter()
+            .map(|(ext, &count)| (ext.as_str(), count))
+            .collect();
+        exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        exts
+    }
 }
 
 #[cfg(test)]
@@ -43,5 +53,17 @@ mod tests {
         assert_eq!(stats.ext_counts["jpg"], 1);
         assert_eq!(stats.ext_counts["jpeg"], 1);
         assert_eq!(stats.total_word_count, 150);
+    }
+
+    #[test]
+    fn sorts_by_count_then_name() {
+        let mut stats = WebStats::default();
+        for ext in ["png", "html", "html", "jpg", "jpeg", "html", "png"] {
+            stats.record_file(ext, 0);
+        }
+        assert_eq!(
+            stats.sorted_exts(),
+            vec![("html", 3), ("png", 2), ("jpeg", 1), ("jpg", 1)]
+        );
     }
 }
