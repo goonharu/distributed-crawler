@@ -12,5 +12,36 @@ pub struct WebStats {
     /// The total number of files for each extensions.
     pub ext_counts: HashMap<String, usize>,
     /// The total number of words across all files.
-    pub total_words: u64,
+    pub total_word_count: u64,
+}
+
+impl WebStats {
+    /// Record one file that exists (2xx). `words` is 0 for non-HTML files.
+    pub fn record_file(&mut self, extensions: &str, words: u64) {
+        self.num_files += 1;
+        *self.ext_counts.entry(extensions.to_string()).or_insert(0) += 1;
+        self.num_exts = self.ext_counts.len();
+        self.total_word_count += words;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_files() {
+        let mut stats = WebStats::default();
+        stats.record_file("html", 120);
+        stats.record_file("html", 30);
+        stats.record_file("jpg", 0);
+        stats.record_file("jpeg", 0);
+
+        assert_eq!(stats.num_files, 4);
+        assert_eq!(stats.num_exts, 3);
+        assert_eq!(stats.ext_counts["html"], 2);
+        assert_eq!(stats.ext_counts["jpg"], 1);
+        assert_eq!(stats.ext_counts["jpeg"], 1);
+        assert_eq!(stats.total_word_count, 150);
+    }
 }
