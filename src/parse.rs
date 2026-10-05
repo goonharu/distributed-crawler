@@ -13,6 +13,15 @@ pub struct ParsedPage {
     pub word_count: u64,
 }
 
+/// Parse one HTML page and extract everything we need from it, in one go.
+pub fn parse_html(body: &str) -> ParsedPage {
+    let doc = Html::parse_document(body);
+    ParsedPage {
+        links: extract_links(&doc),
+        word_count: count_words(&doc),
+    }
+}
+
 /// Unicode UAX #29 words, lowercased, counted if they start with a-z.
 fn count_words_in(text: &str) -> u64 {
     let lower = text.to_lowercase();
@@ -114,5 +123,12 @@ mod tests {
                </frameset></html>"#,
         );
         assert_eq!(extract_links(&doc), vec!["nav.html", "main.html"]);
+    }
+
+    #[test]
+    fn parse_html_combines_both() {
+        let page = parse_html(r#"<p>Read <a href="guide.html">the guide</a></p>"#);
+        assert_eq!(page.links, vec!["guide.html"]);
+        assert_eq!(page.word_count, 3);
     }
 }
