@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
+reqwest = "0.13.5"
 scraper = "0.27.0"
 unicode-segmentation = "1.13.3"
 url = "2.5.8"
