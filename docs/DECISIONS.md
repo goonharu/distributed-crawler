@@ -1,0 +1,225 @@
+# Design decisions — Mini 1: Distributed Crawler
+
+A log of every design decision, the options considered, and why we chose what we did.
+This file is the source of truth for both chat planning and coding sessions, and it
+feeds directly into the README.
+
+---
+
+## Goal (summary)
+
+Given a URL (start page **and** base path), crawl every reachable file under that
+base path and produce `WebStats`:
+
+- `num_files` — unique URLs we found a link to that actually exist (any type)
+- `ext_counts` / `num_exts` — files per lowercased extension; no extension → `html`
+- `total_word_count` — total words (not unique) across all pages whose
+  `Content-Type` is HTML; lowercase first, count only strings starting with `a–z`
+
+The crawl runs on N ≥ 1 node processes coordinating through one Redis (in Docker).
+Each URL is fetched at most once per job across the cluster, several jobs can run at
+once, each node keeps ≤ 10 requests in flight, the cluster detects completion by
+itself, and a 1-node run gives the same `WebStats` as an N-node run.
+
+---
+
+## Decision 1 — Coordination model: **BFS in lock-step rounds**
+
+Each job has one frontier list per round. Nodes pop from round `k`; newly discovered
+URLs go into round `k+1`. Round `k+1` starts only when round `k` is completely done.
+The job is done when a finished round produced nothing new.
+
+**Considered:**
+- A — BFS rounds ✅
+- B — one shared work queue + a global `pending` counter (no barrier, no idle time)
+- C — hash-partitioned frontiers per node (needs fixed N and node IDs, still needs a
+  global counter for termination)
+
+**Why A:** the most familiar mental model; termination is easy to reason about one
+round at a time; real systems use the same shape (Pregel supersteps, Nutch's
+crawl cycles). **Known cost:** idle workers at each barrier while stragglers finish
+(partly offset by Decision 4). B is a possible future upgrade, which is why
+coordination code lives in its own module.
+
+**Exactly-once mechanism (independent of model):** `SADD job:{id}:seen url` at
+discovery. Redis executes commands one at a time, so exactly one node gets `1` and
+owns the URL; everyone else gets `0` and skips it.
+
+---
+
+## Decision 2 — Round barrier: **per-round countdown counter**
+
+`remaining:k` = number of round-`k` URLs not yet fully processed. Every node runs
+`DECR remaining:k` after finishing a URL. The single node whose `DECR` returns `0`
+advances the job.
+
+**Considered:**
+- (a) countdown ✅
+- (b) "frontier empty AND inflight == 0" check — **racy**: two separate reads
+  let a node slip in between (premature completion, or two nodes both advancing)
+- (c) Lua scripts for atomic multi-step operations
+
+**Why (a):** one atomic command decides "round over", so exactly one node advances.
+It is the same idea as `sync.WaitGroup` / `CountDownLatch` / Celery chord counters,
+and it keeps everything in Rust (no Lua).
+
+### Invariants (must never be broken)
+
+1. **Push children before `DECR`.** `DECR` means "I'm completely finished with this
+   URL, including everything it links to." Breaking this undercounts the next round
+   → the job finishes early with URLs stranded (Bug 1).
+2. **In `advance`, `SET remaining:{k+1}` before `SET round k+1`.** Otherwise a node
+   can start round `k+1` and `DECR` a missing key to `-1`, which gets overwritten
+   → the counter never reaches 0 → the job hangs (Bug 2).
+
+General rule: *finish every write others depend on before the write that lets them start.*
+
+---
+
+## Decision 3 — Concurrency within a node: **fixed pool of 10 worker tasks**
+
+At startup each node spawns exactly 10 long-lived tokio tasks; each runs the worker
+loop forever. Shared `reqwest::Client` and `redis::aio::MultiplexedConnection`
+(both cheap to clone).
+
+**Considered:** fixed pool ✅ · dispatcher + `Semaphore(10)` · `Stream` +
+`buffer_unordered(10)`.
+
+**Why:** the ≤ 10-in-flight cap holds by construction (10 tasks × 1 request each),
+and each worker reads exactly like the design pseudocode. Cost: idle workers poll
+Redis individually (harmless at this scale).
+
+---
+
+## Decision 4 — Multiple jobs: **round-robin over active jobs**
+
+`jobs:active` is a sorted set (score = submit time). On submit: `ZADD`. When a job
+finishes: `ZREM`. Each worker scans the active jobs starting at a rotating offset and
+pops from the first job whose current round has work.
+
+**Considered:** round-robin ✅ · oldest-first (starves later jobs) · one global ready
+queue (moves complexity into `advance`, needs dedicated connections for blocking pops).
+
+**Why:** fair (all jobs progress, demos well), keeps scheduling inside
+`pop_next_url()` away from barrier code, and fills BFS barrier idle time with other
+jobs' work. Correctness between jobs comes from namespacing every key by job ID.
+
+---
+
+## Decision 5 — Fetching: **GET, check `Content-Type`, read body only if HTML**
+
+```
+GET url (redirects NOT auto-followed — see 6B)
+  3xx      → treat Location as a discovered link (6B); not a file
+  not 2xx  → broken link; not a file
+  2xx, not HTML → +1 file, +1 extension; drop response without reading body
+  2xx, HTML     → read body (≤ cap), +1 file, +1 extension, count words,
+                  extract links
+```
+
+**Considered:** GET + check ✅ · HEAD then GET (≈ 2 requests per HTML page; HEAD
+poorly supported by some servers) · guess by extension then verify (3 code paths).
+
+**Why:** this is the traditional crawler approach (Scrapy, Nutch, Googlebot): one
+request per URL, and the real `Content-Type` always decides. HEAD-first is the
+link-checker tradition, which suits our non-HTML files but not our mostly-HTML
+workload.
+
+**Guardrails:**
+- **Body cap: 50 MB** for HTML bodies, read in chunks; on hitting it, keep what was
+  read and **log a warning** (`WARN truncated <url>`). Deterministic, so the
+  "same answer for any N" requirement still holds. Expected never to trigger on
+  real sites.
+- **Request timeout** on the shared client, so every URL finishes in bounded time
+  → every `DECR` eventually happens → no round can hang forever.
+- HTML = `Content-Type` starting with `text/html` (decide about
+  `application/xhtml+xml` during implementation; note it in the README).
+
+---
+
+## Decision 6 — URL rules
+
+### Fixed by spec / `url` crate
+- Drop `#fragment`.
+- Resolve relative links with `Url::join` against the page URL.
+- `url` crate normalizes scheme/host case, default ports, and `.`/`..` segments.
+- Skip non-HTTP(S) links (`mailto:`, `javascript:`, `tel:` …).
+
+### 6A — What counts as a link: **explicit element list**
+`a[href]`, `link[href]`, `area[href]`, `img[src]`, `script[src]`, `iframe[src]`,
+`frame[src]`, `source[src]`, `embed[src]`.
+(Considered: only `<a href>` — misses images/CSS/JS; every `href`/`src` attribute —
+picks up oddities like `<base href>`.)
+
+### 6B — Redirects: **a redirect is a newly discovered link**
+Auto-follow disabled (`reqwest::redirect::Policy::none()`). On `3xx`, the `Location`
+URL goes through the normal pipeline: resolve → base-path check → `SADD` → push to
+the next round. **The redirecting URL itself is not a file** (it's only a pointer).
+- Traditional crawler approach (Heritrix, Nutch, Scrapy).
+- Dedup and scope stay correct; redirect loops are impossible because `SADD` returns 0.
+- Cost: each redirect hop takes one extra round.
+
+### Quick rules
+| Question | Rule |
+|---|---|
+| Query strings | Kept — `page?id=1` and `page?id=2` are different files |
+| `/docs` vs `/docs/` vs `/docs/index.html` | Different URLs; no guessing (real redirects handled by 6B) |
+| Base-path check | Plain string prefix on the normalized URL |
+| Extension | Last path segment, after the last `.`, lowercased; query ignored; no dot or trailing `/` → `html` |
+| Exists | 2xx only (3xx handled by 6B) |
+
+Extension comes from the **URL**; "is HTML?" comes from **`Content-Type`**. A `.php`
+page served as HTML counts as extension `php`, and its words are counted.
+
+---
+
+## Redis layout (per job)
+
+```
+jobs:active               zset   active job IDs, score = submit time
+job:{id}:url              string base URL / start URL
+job:{id}:seen             set    every URL ever claimed (SADD)
+job:{id}:round            string current round number k
+job:{id}:frontier:{k}     list   URLs to crawl in round k
+job:{id}:remaining:{k}    string round-k URLs not yet fully processed
+job:{id}:status           string running | done
+(+ stats keys — to be designed)
+```
+
+On submit: `seen = {base}`, `frontier:0 = [base]`, `remaining:0 = 1`, `round = 0`,
+`status = running`, `ZADD jobs:active`.
+
+## Worker loop
+
+```
+loop:
+    (job, k, url) = pop_next_url()           # round-robin over jobs:active
+    if none: sleep ~100 ms; continue
+
+    fetch + classify url (Decision 5), update stats
+    for each discovered link (or redirect Location):
+        resolve, normalize, base-path check
+        if SADD job:seen link == 1:
+            RPUSH job:frontier:{k+1} link    # children FIRST (invariant 1)
+
+    if DECR job:remaining:k == 0:
+        advance(job, k)
+
+advance(job, k):
+    n = LLEN job:frontier:{k+1}
+    if n == 0:
+        SET job:status done; ZREM jobs:active job
+    else:
+        SET job:remaining:{k+1} n            # counter FIRST (invariant 2)
+        SET job:round k+1
+```
+
+---
+
+## Still open (implementation-level, decide while coding)
+- How partial stats are stored in Redis (`INCRBY` / `HINCRBY` per job) and when
+  `WebStats` is assembled
+- Job ID format, and how `submit` detects an already-submitted URL
+- What `status` shows (crawled / frontier / in flight) and how `-f` polls
+- `application/xhtml+xml`: HTML or not?
+- Exact word-splitting rule ("strings that begin with a–z")

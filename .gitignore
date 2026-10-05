@@ -1,0 +1,26 @@
+# --- Rust ---
+/target
+
+# --- Local AI-assistant files (not part of the submission) ---
+CLAUDE.md
+.claude/
+
+# --- macOS ---
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+
+# --- Editors / IDEs ---
+.vscode/
+.idea/
+*.swp
+*~
+
+# --- Local env / secrets ---
+.env
+
+# --- Redis dump, if you ever run redis-server outside Docker ---
+dump.rdb
