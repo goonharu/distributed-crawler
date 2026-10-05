@@ -247,3 +247,34 @@ commit straight to `main` (shows no branching).
 - What `status` shows (crawled / frontier / in flight) and how `-f` polls
 - `application/xhtml+xml`: HTML or not?
 - Exact word-splitting rule ("strings that begin with a–z")
+
+
+## Decision 9 — Error handling: **anyhow**
+
+Fallible functions return `anyhow::Result<T>`; errors get context with
+`.context()` / `.with_context()`; `bail!` for our own error conditions.
+**Considered:** anyhow ✅ · thiserror (custom enum; more boilerplate) ·
+`Box<dyn Error>` (no context, `Send` pitfalls with tokio).
+**Why:** we rarely need to match on error kinds; a failed fetch just means
+"broken link, move on".
+
+---
+
+## Decision 10 — Word counting
+
+- **10A:** only text nodes count (tags, attributes, comments excluded by
+  construction); text inside `script`, `style`, `noscript` is skipped.
+- **10B:** lowercase the text, split into words with Unicode UAX #29
+  (`unicode-segmentation`'s `unicode_words()`, the same rules as Lucene /
+  Elasticsearch / browsers), count words whose first character is `a–z`.
+  Words are counted per text node, so adjacent elements never merge words.
+**Considered (10B):** whitespace split (`wc -w` style; loses words after
+punctuation) · runs of a–z only (splits `don't`, truncates `café`) ·
+hand-written letters/digits/apostrophe rule · UAX #29 ✅
+
+## Decision 11 — Stats output: **count descending, ties alphabetical**
+
+`Display` for `WebStats` prints a summary line, then extensions on one line
+sorted by count (highest first), ties broken alphabetically, so output is
+identical on every run (HashMap iteration order is random).
+**Considered:** count desc ✅ · alphabetical · one extension per line.
