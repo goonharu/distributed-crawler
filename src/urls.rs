@@ -1,3 +1,5 @@
+// Resolving and Validating URLS.
+
 use anyhow::{bail, Context, Result};
 use url::Url;
 
