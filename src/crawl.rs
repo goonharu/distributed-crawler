@@ -1,8 +1,11 @@
 // Crawling ONE URL
-
+use reqwest::Client;
 use url::Url;
 
-use crate::urls::{in_scope, resolve};
+use crate::fetch::{fetch, FetchOutcome};
+use crate::parse::parse_html;
+use crate::rtt::RttTable;
+use crate::urls::{extension, in_scope, resolve};
 
 /// What crawling one URL produced.
 #[derive(Debug, Default)]
@@ -13,6 +16,37 @@ pub struct UrlResult {
     pub discovered: Vec<Url>,
 }
 
+/// Fetch one URL and turn the response into a `UrlResult`.
+pub async fn crawl_url(client: &Client, rtt: &RttTable, base: &Url, url: &Url) -> UrlResult {
+    match fetch(client, rtt, url).await {
+        // 2xx HTML: parse it, count words, and return discovered links.
+        FetchOutcome::Html { body, truncated } => {
+            if truncated {
+                eprintln!("WARN truncated at 50 MB: {url}");
+            }
+            let page = parse_html(&body);
+            UrlResult {
+                file: Some((extension(url), page.word_count)),
+                discovered: in_scope_links(url, base, &page.links),
+            }
+        }
+        // 2xx non-HTML: just return the extension, no words, no links.
+        FetchOutcome::OtherFile => UrlResult {
+            file: Some((extension(url), 0)),
+            discovered: Vec::new(),
+        },
+        // 3xx redirect: return the target as a discovered link, no file.
+        FetchOutcome::Redirect { location } => UrlResult {
+            file: None,
+            discovered: in_scope_links(url, base, &[location]),
+        },
+        // 4xx/5xx or other errors: log it and return nothing.
+        FetchOutcome::Broken { reason } => {
+            eprintln!("broken: {url} ({reason})");
+            UrlResult::default()
+        }
+    }
+}
 /// Resolve raw link strings against the page they came from; keep those under the base
 fn in_scope_links(page: &Url, base: &Url, raw: &[String]) -> Vec<Url> {
     raw.iter()
