@@ -1,8 +1,9 @@
 // Fetching URL and classifying response
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 use anyhow::{Context, Result};
 use reqwest::{header, redirect, Client, Response};
+use crate::rtt::RttTable;
 
 /// AGENT HEADER = identify the crawler by name and version.
 /// Since reqwest doesn't get send User-Agent by default.
@@ -81,10 +82,18 @@ enum Attempt {
 }
 
 /// Transport failures and 5XX are retryable.
-async fn fetch_once(client: &Client, url: &Url) -> Attempt {
-    let resp = match client.get(url.clone()).send().await {
-        Ok(resp) => resp,
-        Err(e) => return Attempt::Retry(e.to_string()),
+async fn fetch_once(client: &Client, rtt: &RttTable, url: &Url, attempt: u32) -> Attempt {
+    let host = url.host_str().unwrap_or("");
+    let limit = rtt.timeout_for(host, attempt);
+    let start = Instant::now();
+
+    let resp = match tokio::time::timeout(limit, client.get(url.clone()).send()).await {
+        Ok(Ok(resp)) => {
+            rtt.record(host, start.elapsed());
+            resp
+        }
+        Ok(Err(e)) => return Attempt::Retry(e.to_string()),
+        Err(_) => return Attempt::Retry(format!("no response headers within {limit:?}")),
     };
     let status = resp.status();
 
@@ -120,7 +129,7 @@ async fn fetch_once(client: &Client, url: &Url) -> Attempt {
 }
 
 /// Fetch a URL
-pub async fn fetch(client: &Client, url: &Url) -> FetchOutcome {
+pub async fn fetch(client: &Client, rtt: &RttTable, url: &Url) -> FetchOutcome {
     let mut last_reason = String::new();
     // 3 attempts: the first one, plus two retries with delays.
     for attempt in 0..=RETRY_DELAYS.len() {
@@ -128,7 +137,7 @@ pub async fn fetch(client: &Client, url: &Url) -> FetchOutcome {
             // wait before retrying
             tokio::time::sleep(RETRY_DELAYS[attempt - 1]).await;
         }
-        match fetch_once(client, url).await {
+        match fetch_once(client, rtt, url, attempt as u32).await {
             Attempt::Done(outcome) => return outcome,
             Attempt::Retry(reason) => last_reason = reason,
         }
@@ -163,8 +172,9 @@ mod tests {
     #[ignore = "needs network access"]
     async fn fetches_a_real_page() {
         let client = build_client().unwrap();
+        let rtt = RttTable::default();
         let url = Url::parse("https://example.com/").unwrap();
-        match fetch(&client, &url).await {
+        match fetch(&client, &rtt, &url).await {
             FetchOutcome::Html { body, truncated } => {
                 assert!(body.contains("Example Domain"));
                 assert!(!truncated);
