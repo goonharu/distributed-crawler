@@ -216,6 +216,30 @@ advance(job, k):
 
 ---
 
+## Decision 7 — Project structure: **one package, library + binary**
+
+`src/lib.rs` holds all crawler logic; `src/main.rs` is a thin CLI layer that calls
+into the library. Package `distributed-crawler`, binary `crawl` (`[[bin]]` in
+Cargo.toml).
+
+**Considered:** single binary crate (no integration tests) · lib + bin ·
+Cargo workspace (overkill for one binary).
+
+**Why:** the most common layout at this size; keeps CLI parsing separate from
+crawler logic; `tests/` can import the library for the "same answer for any N" check.
+
+---
+
+## Decision 8 — Git workflow: **GitHub flow**
+
+`main` always builds and works. Each roadmap step or feature gets a short-lived
+branch (e.g. `step-2-single-process`), merged into `main` via a pull request
+when it works. Small, focused commits with descriptive messages.
+
+**Considered:** GitHub flow · git flow (`develop` branch; too heavy solo) ·
+commit straight to `main` (shows no branching).
+---
+
 ## Still open (implementation-level, decide while coding)
 - How partial stats are stored in Redis (`INCRBY` / `HINCRBY` per job) and when
   `WebStats` is assembled
