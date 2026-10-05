@@ -1,6 +1,6 @@
 // Fetching URL and classifying response
 use std::time::Duration;
-
+use url::Url;
 use anyhow::{Context, Result};
 use reqwest::{header, redirect, Client, Response};
 
@@ -72,6 +72,51 @@ async fn read_capped(mut resp: Response, cap: usize) -> reqwest::Result<(Vec<u8>
         body.extend_from_slice(&chunk);
     }
     Ok((body, false))
+}
+
+/// The result of one attempt: a final answer, or a failure worth retrying.
+enum Attempt {
+    Done(FetchOutcome),
+    Retry(String),
+}
+
+/// Transport failures and 5XX are retryable.
+async fn fetch_once(client: &Client, url: &Url) -> Attempt {
+    let resp = match client.get(url.clone()).send().await {
+        Ok(resp) => resp,
+        Err(e) => return Attempt::Retry(e.to_string()),
+    };
+    let status = resp.status();
+
+    // 5xx are retryable.
+    if status.is_server_error() {
+        return Attempt::Retry(status.to_string());
+    }
+    // 3xx are not retryable, but we want to know the Location header.
+    if status.is_redirection() {
+        let location = resp.headers().get(header::LOCATION).and_then(|value| value.to_str().ok());
+        return Attempt::Done(match location {
+            Some(location) => FetchOutcome::Redirect { location: location.to_owned() },
+            None => FetchOutcome::Broken { reason: format!("{status} without Location") },
+        });
+    }
+
+    // anything that is not 2xx atp is 4xx(which is broken)
+    if !status.is_success() {
+        return Attempt::Done(FetchOutcome::Broken { reason: status.to_string() });
+    }
+    // 2xx that isnt HTML is OtherFile, we never read its body.
+    if !is_html(resp.headers()) {
+        return Attempt::Done(FetchOutcome::OtherFile);
+    }
+    // 2xx with HTML, read the body up to the cap.
+    match read_capped(resp, MAX_HTML_BYTES).await {
+        Ok((bytes, truncated)) => Attempt::Done(FetchOutcome::Html {
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+            truncated,
+        }),
+        Err(err) => Attempt::Retry(err.to_string()),
+    }
 }
 
 #[cfg(test)]
