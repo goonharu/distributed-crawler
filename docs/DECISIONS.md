@@ -233,7 +233,7 @@ crawler logic; `tests/` can import the library for the "same answer for any N" c
 ## Decision 8 — Git workflow: **GitHub flow**
 
 `main` always builds and works. Each roadmap step or feature gets a short-lived
-branch (e.g. `step-2-single-process`), merged into `main` via a pull request
+branch (e.g. `single-process`), merged into `main` via a pull request
 when it works. Small, focused commits with descriptive messages.
 
 **Considered:** GitHub flow · git flow (`develop` branch; too heavy solo) ·
