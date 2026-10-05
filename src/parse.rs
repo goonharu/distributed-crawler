@@ -1,5 +1,6 @@
 // Parsing HTML
-use scraper::{Html, Node};
+use scraper::{Html, Node, Selector};
+use std::sync::LazyLock;
 use unicode_segmentation::UnicodeSegmentation;
 
 // What we learn from one HTML page.
@@ -42,6 +43,24 @@ fn count_words(doc: &Html) -> u64 {
     total
 }
 
+/// The elements whose `href`/`src` count as links.
+static LINK_SELECTOR: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse(
+        "a[href], link[href], area[href], img[src], script[src], \
+                 iframe[src], frame[src], source[src], embed[src]",
+    )
+    .expect("link selector is valid CSS")
+});
+
+/// Every link-bearing attribute in the document, in document order.
+fn extract_links(doc: &Html) -> Vec<String> {
+    doc.select(&LINK_SELECTOR)
+        // to see if there is a src or href attribute, and get the value of it
+        .filter_map(|el| el.value().attr("href").or_else(|| el.value().attr("src")))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +88,31 @@ mod tests {
         );
         // my page | hello world | don't | stop
         assert_eq!(count_words(&doc), 6);
+    }
+
+    #[test]
+    fn extracts_links_in_document_order() {
+        let doc = Html::parse_document(
+            r#"<a href="a.html">A</a>
+               <a name="top">no href</a>
+               <img src="img/b.png">
+               <link rel="stylesheet" href="s.css">
+               <script src="app.js"></script>
+               <div src="nope.html"></div>"#,
+        );
+        assert_eq!(
+            extract_links(&doc),
+            vec!["a.html", "img/b.png", "s.css", "app.js"]
+        );
+    }
+
+    #[test]
+    fn extracts_frames() {
+        let doc = Html::parse_document(
+            r#"<html><frameset cols="20%,80%">
+                 <frame src="nav.html"><frame src="main.html">
+               </frameset></html>"#,
+        );
+        assert_eq!(extract_links(&doc), vec!["nav.html", "main.html"]);
     }
 }
