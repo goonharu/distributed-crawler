@@ -1,4 +1,10 @@
 // Adaptive per-host response timeouts
+use std::time::Duration;
+
+/// Guradrail: never wait less than this for headers...
+const MIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// ...and never more than this (also used for hosts we haven't measured yet).
+const MAX_TIMEOUT: Duration = Duration::from_secs(30);
 
 // Running estimate of one host's time-to-headers, in seconds.
 #[derive(Debug, Clone, Copy)]
@@ -23,6 +29,12 @@ impl Estimate {
         self.rttvar = 0.75 * self.rttvar + 0.25 * (self.srtt - sample).abs();
         self.srtt = 0.875 * self.srtt + 0.125 * sample;
     }
+
+    /// SRTT + 4 * RTTVAR, clamped to [MIN_TIMEOUT, MAX_TIMEOUT].
+    fn timeout(&self) -> Duration {
+        let secs = self.srtt + 4.0 * self.rttvar;
+        Duration::from_secs_f64(secs.clamp(MIN_TIMEOUT.as_secs_f64(), MAX_TIMEOUT.as_secs_f64()))
+    }
 }
 
 #[cfg(test)]
@@ -44,5 +56,20 @@ mod tests {
         e.update(3.0); // a slow reply → both move, but only part of the way
         assert!(close(e.rttvar, 0.75 * 0.375 + 0.25 * 2.0));
         assert!(close(e.srtt, 0.875 * 1.0 + 0.125 * 3.0));
+    }
+
+    #[test]
+    fn timeout_is_clamped_and_adapts() {
+        // fast server: 0.2 + 4×0.1 = 0.6 s → raised to the 2 s floor
+        assert_eq!(Estimate::first(0.2).timeout(), MIN_TIMEOUT);
+        // very slow first reply: 10 + 4×5 = 30 s → at the ceiling
+        assert_eq!(Estimate::first(10.0).timeout(), MAX_TIMEOUT);
+        // consistently 10 s → variation shrinks toward 0 → timeout settles near 10 s
+        let mut e = Estimate::first(10.0);
+        for _ in 0..50 {
+            e.update(10.0);
+        }
+        let t = e.timeout().as_secs_f64();
+        assert!(t > 10.0 && t < 10.01, "got {t}");
     }
 }
