@@ -1,4 +1,5 @@
 pub mod concurrent;
+pub mod coordinator;
 pub mod crawl;
 pub mod fetch;
 pub mod local;
@@ -7,4 +8,4 @@ pub mod redis_coord;
 pub mod rtt;
 pub mod stats;
 pub mod urls;
-pub mod coordinator;
+pub mod worker;
