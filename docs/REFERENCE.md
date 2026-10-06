@@ -31,3 +31,9 @@ Every distributed run (any N) must reproduce these exactly.
 > **Correction (Decision 16):** the first reference run (166 files, 19,339 words)
 > was an undercount — the `http://` redirect targets were rejected by the strict
 > scope check.
+
+## Step 4: distributed (Redis, N nodes × 10 workers)
+- quotes.toscrape.com: `files: 216   extensions: 2   words: 35882` — `html 214   css 2`
+  → identical to the single-process reference
+- `status` at the end: crawled 266, frontier 0, in flight 0, round 11, files 216, done
+- Re-submitting the same URL returns the existing job ID

@@ -349,3 +349,101 @@ the strict string prefix silently dropped all 50 author pages.
 fetch as written (extra hop, double counting http+https) · rewrite to base
 scheme ✅ (no extra hop, http/https duplicates collapse). If a page exists only
 over the other scheme, it shows up as `broken` (fails loudly, not silently).
+
+---
+
+## Decision 17 — Job IDs and submit de-duplication
+
+- **IDs:** random 4-hex-char strings (e.g. `7f3a`), claimed with `SET job:{id}:url <url> NX`;
+  on collision, draw another (birthday odds: ~0.08% for 10 jobs; handled, never corrupts).
+- **Same URL → same job:** `HSETNX jobs:by_url <normalized url> <id>` decides atomically.
+  A fast-path `HGET` is only an optimization. If we lose the race, we `DEL` our claimed ID
+  and return the winner's.
+- **Job creation:** all starting keys written in one `MULTI/EXEC` transaction, with
+  `ZADD jobs:active` last — no node ever sees a half-created job.
+**Considered:** `INCR` counter IDs (unique by construction, simplest) · random hex ✅
+(matches the spec's look; atomic claim + retry) · hash-of-URL IDs (deterministic,
+but truncated hashes can collide and wrongly merge two URLs).
+
+
+### Why the `GET round` → `LPOP frontier:{k}` gap is safe
+Popping is two commands, so the round may advance between them. Safe because:
+1. `frontier:k` only grows *before* round k starts (pushes come from round k−1,
+   all before their `DECR`, by invariant 1).
+2. Round k advances only after `remaining:k` hits 0, i.e. every URL in
+   `frontier:k` was popped and completed — so the list is already empty.
+A stale `k` therefore finds an empty list and the worker simply retries.
+It can never pop a URL into the wrong round.
+
+---
+
+## Decision 18 — Stats in Redis: **one key per stat**
+
+`job:{id}:files` (INCRBY), `job:{id}:words` (INCRBY), `job:{id}:exts` (HASH,
+HINCRBY ext 1); `num_exts` = `HLEN exts`. Reading stats = GET, GET, HGETALL.
+**Considered:** one key per stat ✅ · one mixed hash (needs prefix parsing) ·
+per-URL results hash (idempotent but O(URLs) extra memory and a full scan).
+**Extra-challenge route (not built):** keep this layout; make crash-safety come from
+*how* results are committed — `LMOVE` frontier→processing + lease key with token/TTL,
+then a `WATCH`-guarded `MULTI/EXEC` commit (stats, child pushes, `LREM processing`,
+`DEL lease`, `DECR`) that is rejected if the lease changed. `seen` becomes a hash
+url → claiming parent so a retried parent can re-push its own children. Needs one
+connection per worker (WATCH is per-connection). The round barrier keeps working:
+`remaining:k` only drops on a successful commit.
+
+---
+
+## Decision 19 — `complete` as **two pipelines**
+
+Pipeline 1: stats INCRBY/HINCRBY + one `SADD seen` per child (replies say which
+children we claimed). Pipeline 2: one `RPUSH frontier:{k+1}` of our claimed children,
+then `DECRBY remaining:k`. Two round trips per URL regardless of link count.
+Invariant 1 holds because pipeline 1 completes before pipeline 2 is sent, and Redis
+executes one connection's commands in order.
+**Considered:** one command at a time (~2 round trips per link) · two pipelines ✅ ·
+one MULTI/EXEC (impossible: RPUSH depends on SADD replies, which would need Lua).
+**Key insight:** our invariants are *ordering* rules, so the worker never needs
+multi-command atomicity — only order, which pipelines preserve.
+
+---
+
+## Decision 20 — `advance` writes in a MULTI/EXEC transaction (order kept inside)
+
+Next round: `SET remaining:{k+1} n` then `SET round k+1` inside `MULTI/EXEC`.
+Done: `SET status done` + `ZREM jobs:active` inside `MULTI/EXEC`.
+**Why:** invariant 2 already makes the ordered writes safe; the transaction adds
+defense in depth (no command can run between them, so even a future accidental
+reordering couldn't reintroduce Bug 2) at zero cost (still one round trip), and keeps
+`status` and `jobs:active` from ever disagreeing.
+**Considered:** ordered pipeline only (correct; relies solely on invariant 2) ·
+ordered + transaction ✅.
+`LLEN frontier:{k+1}` is exact because all pushes into it happen before round k's
+last DECR (invariant 1), and nobody pops it until `round` is set.
+
+---
+
+## Decision 21 — `status` numbers
+
+- **crawled** = explicit counter `job:{id}:crawled` (INCRBY in `complete`'s second
+  pipeline, before the DECR) — every finished URL: files, broken links, redirects.
+- **frontier** = `LLEN frontier:k + LLEN frontier:{k+1}` (waiting now + found for next round).
+- **in flight** = `remaining:k − LLEN frontier:k` (round-k URLs being crawled right now).
+- Also shown: round, files found so far, running/done.
+The five reads happen in one read-only `MULTI/EXEC`, so a snapshot is self-consistent.
+**Considered:** derive crawled from `SCARD seen` (no new key, but briefly over-counts
+between `complete`'s two pipelines) · explicit counter ✅ (exact, no extra round trip).
+`stats` returns NoSuchJob / NotDone / Done(WebStats) — never partial numbers.
+
+---
+
+## Decision 15 — Code structure: **B2, enum dispatch**
+
+`Coordinator` enum with `Memory` (Arc<Mutex<State>>, one job) and `Redis`
+(MultiplexedConnection + per-worker base-URL cache) variants; ONE worker loop in
+`worker.rs` drives both. Built "pieces first, unify last": every Redis operation was
+written and tested as a plain function before the enum existed.
+**Considered:** two separate loops (A) · trait + generics (B1; async-trait `Send`
+complexity) · enum dispatch ✅ (one loop, no trait/`Send` detour; ideal for a fixed,
+small set of backends) · Redis only (C).
+`complete` and `advance` are separate calls for both backends — safe because nobody
+can pop round k+1 until `advance` sets the round (the invariants, not a lock).
