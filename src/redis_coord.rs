@@ -9,6 +9,8 @@ use redis::AsyncCommands;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
+use crate::crawl::UrlResult;
+
 /// Where Redis is by default (the docker-compose setup on this machine).
 pub const DEFAULT_REDIS_URL: &str = "redis://127.0.0.1:6379";
 /// Give up after this many ID collisions in a row (practically impossible).
@@ -125,6 +127,31 @@ pub async fn pop(con: &mut MultiplexedConnection, start: usize) -> Result<Option
         }
     }
     Ok(None)
+}
+
+/// Pipeline 1 of `complete`: write this URL's stats and try to claim every child.
+/// One round trip. Returns the children WE claimed (their SADD returned 1), in order.
+async fn record_and_claim(con: &mut MultiplexedConnection, job: &str, file: Option<(String, u64)>, children: Vec<Url>,) -> Result<Vec<Url>> {
+    if file.is_none() && children.is_empty() {
+        return Ok(Vec::new()); // broken link: nothing to write
+    }
+
+    let mut pipe = redis::pipe();
+    if let Some((ext, words)) = &file {
+        pipe.incr(keys::files(job), 1).ignore();
+        pipe.incr(keys::words(job), *words).ignore();
+        pipe.hincr(keys::exts(job), ext, 1).ignore();
+    }
+    for child in &children {
+        pipe.sadd(keys::seen(job), child.as_str()); // reply kept: 1 = new, 0 = already seen
+    }
+
+    let claimed: Vec<bool> = pipe.query_async(con).await?;
+    Ok(children
+        .into_iter()
+        .zip(claimed)
+        .filter_map(|(child, is_new)| is_new.then_some(child))
+        .collect())
 }
 
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
