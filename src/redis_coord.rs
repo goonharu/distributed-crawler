@@ -162,6 +162,7 @@ async fn push_and_decrement(con: &mut MultiplexedConnection, job: &str, k: u64, 
         let urls: Vec<&str> = claimed.iter().map(Url::as_str).collect();
         pipe.rpush(keys::frontier(job, k + 1), urls).ignore();
     }
+    pipe.incr(keys::crawled(job), 1).ignore(); // one more URL finished (written before DECR)
     pipe.decr(keys::remaining(job, k), 1);
 
     let (left,): (i64,) = pipe.query_async(con).await?;
@@ -242,6 +243,10 @@ mod keys {
 
     pub fn exts(job: &str) -> String {
         format!("job:{job}:exts")
+    }
+
+    pub fn crawled(job: &str) -> String {
+        format!("job:{job}:crawled")
     }
 }
 
@@ -368,6 +373,9 @@ mod tests {
         assert_eq!((files, words, html), (1, 40, 1));
         let left: i64 = con.get(keys::remaining(&id, 0)).await.unwrap();
         assert_eq!(left, 0);
+
+        let crawled: u64 = con.get(keys::crawled(&id)).await.unwrap();
+        assert_eq!(crawled, 1);
     }
 
     #[tokio::test]
