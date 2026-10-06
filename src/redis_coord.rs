@@ -7,6 +7,7 @@ use anyhow::{bail, Context, Result};
 use redis::aio::MultiplexedConnection;
 use redis::AsyncCommands;
 use std::time::{SystemTime, UNIX_EPOCH};
+use url::Url;
 
 /// Where Redis is by default (the docker-compose setup on this machine).
 pub const DEFAULT_REDIS_URL: &str = "redis://127.0.0.1:6379";
@@ -57,6 +58,39 @@ async fn init_job(con: &mut MultiplexedConnection, id: &str, url: &str) -> Resul
         .query_async(con)
         .await?;
     Ok(())
+}
+
+/// What `submit` did with a URL.
+#[derive(Debug, PartialEq)]
+pub enum Submitted {
+    /// A new job was created with this ID.
+    New(String),
+    /// This URL was already submitted; here is the existing job's ID.
+    Existing(String),
+}
+
+/// Submit a base URL as a crawl job. Safe if several submitters race.
+pub async fn submit(con: &mut MultiplexedConnection, base: &Url) -> Result<Submitted> {
+    let url = base.as_str();
+
+    // Fast path: already submitted? (Only an optimization)
+    let existing: Option<String> = con.hget(keys::BY_URL, url).await?;
+    if let Some(id) = existing {
+        return Ok(Submitted::Existing(id));
+    }
+
+    let id = claim_new_id(con, url).await?;
+
+    // Claim the URL. If another submitter won the race, give our ID back.
+    let won: bool = con.hset_nx(keys::BY_URL, url, &id).await?;
+    if !won {
+        let _: () = con.del(keys::url(&id)).await?; // give up our ID
+        let theirs: String = con.hget(keys::BY_URL, url).await?;
+        return Ok(Submitted::Existing(theirs));
+    }
+
+    init_job(con, &id, url).await?;
+    Ok(Submitted::New(id))
 }
 
 
@@ -148,5 +182,17 @@ mod tests {
         assert_eq!(frontier, vec![url]);
         assert!(in_seen);
         assert!(active.is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn resubmitting_returns_the_same_job() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        let base = Url::parse(&format!("https://test.invalid/{}/", random_id())).unwrap();
+
+        let Submitted::New(id) = submit(&mut con, &base).await.unwrap() else {
+            panic!("first submit should create a job");
+        };
+        assert_eq!(submit(&mut con, &base).await.unwrap(), Submitted::Existing(id));
     }
 }
