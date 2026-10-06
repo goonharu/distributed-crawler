@@ -169,6 +169,14 @@ async fn push_and_decrement(con: &mut MultiplexedConnection, job: &str, k: u64, 
     Ok(left == 0)
 }
 
+/// Finish one URL from round `k` of `job`
+/// stats + child claims, then child pushes, then the decrement. Two round trips.
+/// Return true if this was the last URL of round k, so the caller must `advance`.
+pub async fn complete(con: &mut MultiplexedConnection, job: &str, k: u64, result: UrlResult,) -> Result<bool> {
+    let claimed = record_and_claim(con, job, result.file, result.discovered).await?;
+    push_and_decrement(con, job, k, &claimed).await
+}
+
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
 mod keys {
     pub const ACTIVE: &str = "jobs:active";
@@ -302,5 +310,50 @@ mod tests {
 
         assert_eq!(pop_from_job(&mut con, &id).await.unwrap(), Some((0, base)));
         assert_eq!(pop_from_job(&mut con, &id).await.unwrap(), None);
+    }
+
+    /// Submit a fresh job on a unique fake URL and pop its base (round 0).
+    async fn fresh_job_with_base_popped(con: &mut MultiplexedConnection) -> (String, Url) {
+        let base = Url::parse(&format!("https://test.invalid/{}/", random_id())).unwrap();
+        let Submitted::New(id) = submit(con, &base).await.unwrap() else { panic!() };
+        assert_eq!(pop_from_job(con, &id).await.unwrap(), Some((0, base.clone())));
+        (id, base)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn complete_records_stats_claims_children_and_counts_down() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        let (id, base) = fresh_job_with_base_popped(&mut con).await;
+        let a = base.join("a.html").unwrap();
+        let b = base.join("b.html").unwrap();
+
+        let result = UrlResult {
+            file: Some(("html".into(), 40)),
+            discovered: vec![a.clone(), b.clone(), a.clone(), base.clone()],
+        };
+        assert!(complete(&mut con, &id, 0, result).await.unwrap()); // last URL of round 0
+
+        let frontier: Vec<String> = con.lrange(keys::frontier(&id, 1), 0, -1).await.unwrap();
+        assert_eq!(frontier, vec![a.to_string(), b.to_string()]); // a once; base already seen
+        let files: u64 = con.get(keys::files(&id)).await.unwrap();
+        let words: u64 = con.get(keys::words(&id)).await.unwrap();
+        let html: u64 = con.hget(keys::exts(&id), "html").await.unwrap();
+        assert_eq!((files, words, html), (1, 40, 1));
+        let left: i64 = con.get(keys::remaining(&id, 0)).await.unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn complete_on_broken_link_only_counts_down() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        let (id, _) = fresh_job_with_base_popped(&mut con).await;
+
+        assert!(complete(&mut con, &id, 0, UrlResult::default()).await.unwrap());
+
+        let files: Option<u64> = con.get(keys::files(&id)).await.unwrap();
+        let next_round: u64 = con.llen(keys::frontier(&id, 1)).await.unwrap();
+        assert_eq!((files, next_round), (None, 0)); // no stats written, nothing queued
     }
 }
