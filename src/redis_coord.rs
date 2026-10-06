@@ -154,6 +154,21 @@ async fn record_and_claim(con: &mut MultiplexedConnection, job: &str, file: Opti
         .collect())
 }
 
+/// Pipeline 2 of `complete`: queue our claimed children for round k+1, THEN decrement
+/// round k's counter (invariant 1). Returns true if this was round k's last URL.
+async fn push_and_decrement(con: &mut MultiplexedConnection, job: &str, k: u64, claimed: &[Url],) -> Result<bool> {
+    let mut pipe = redis::pipe();
+    if !claimed.is_empty() {
+        let urls: Vec<&str> = claimed.iter().map(Url::as_str).collect();
+        pipe.rpush(keys::frontier(job, k + 1), urls).ignore();
+    }
+    pipe.decr(keys::remaining(job, k), 1);
+
+    let (left,): (i64,) = pipe.query_async(con).await?;
+     debug_assert!(left >= 0, "job {job}: remaining:{k} went negative (Bug 2)");
+    Ok(left == 0)
+}
+
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
 mod keys {
     pub const ACTIVE: &str = "jobs:active";
