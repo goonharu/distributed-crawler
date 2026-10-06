@@ -6,6 +6,7 @@
 use anyhow::{bail, Context, Result};
 use redis::aio::MultiplexedConnection;
 use redis::AsyncCommands;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Where Redis is by default (the docker-compose setup on this machine).
 pub const DEFAULT_REDIS_URL: &str = "redis://127.0.0.1:6379";
@@ -40,6 +41,24 @@ async fn claim_new_id(con: &mut MultiplexedConnection, url: &str) -> Result<Stri
     }
     bail!("no free job ID after {MAX_ID_ATTEMPTS} attempts")
 }
+
+/// Write a new job's starting state (the same as in `concurrent::State::new`) as ONE
+/// transaction, so no node can ever see a half-created job.
+async fn init_job(con: &mut MultiplexedConnection, id: &str, url: &str) -> Result<()> {
+    let submitted_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let _: () = redis::pipe()
+        .atomic()
+        .sadd(keys::seen(id), url).ignore()
+        .rpush(keys::frontier(id, 0), url).ignore()
+        .set(keys::remaining(id, 0), 1).ignore()
+        .set(keys::round(id), 0).ignore()
+        .set(keys::status(id), "running").ignore()
+        .zadd(keys::ACTIVE, id, submitted_ms).ignore() // visible to nodes: last
+        .query_async(con)
+        .await?;
+    Ok(())
+}
+
 
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
 mod keys {
@@ -109,5 +128,25 @@ mod tests {
         assert_ne!(a, b);
         let owner: String = con.get(keys::url(&a)).await.unwrap();
         assert_eq!(owner, "https://test.invalid/a/");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn init_job_writes_starting_state() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        let url = "https://test.invalid/init/";
+        let id = claim_new_id(&mut con, url).await.unwrap();
+        init_job(&mut con, &id, url).await.unwrap();
+
+        let round: u64 = con.get(keys::round(&id)).await.unwrap();
+        let remaining: i64 = con.get(keys::remaining(&id, 0)).await.unwrap();
+        let frontier: Vec<String> = con.lrange(keys::frontier(&id, 0), 0, -1).await.unwrap();
+        let in_seen: bool = con.sismember(keys::seen(&id), url).await.unwrap();
+        let active: Option<f64> = con.zscore(keys::ACTIVE, &id).await.unwrap();
+
+        assert_eq!((round, remaining), (0, 1));
+        assert_eq!(frontier, vec![url]);
+        assert!(in_seen);
+        assert!(active.is_some());
     }
 }
