@@ -59,8 +59,24 @@ impl State {
         }
         let left = self.remaining.entry(k).or_insert(0); // DECR (missing key counts as 0)
         *left -= 1;
+        /// a safety alarm: checks the condition in debug build
         debug_assert!(*left >= 0, "remaining count went below 0 for round {k}");
         *left == 0
+    }
+
+    /// Called only by the worker whose `complete` returned true for round `k`.
+    /// Invariant 2: remaining:{k+1} is set BEFORE round moves to k+1.
+    /// Returns the size of the new round, or None if the job is done.
+    fn advance(&mut self, k: u64) -> Option<usize> {
+        let next = k + 1;
+        let n = self.frontiers.get(&next).map_or(0, VecDeque::len); // LLEN frontier:{k+1}
+        if n == 0 {
+            self.done = true; // SET status done
+            return None;
+        }
+        self.remaining.insert(next, n as i64); // SET remaining:{k+1} = n <- FIRST
+        self.round = next; // SET round = k+1 <- SECOND
+        Some(n)
     }
 }
 
@@ -108,5 +124,29 @@ mod tests {
         assert_eq!(s.stats.num_files, 1);
         assert_eq!(s.stats.total_word_count, 40);
         assert_eq!(s.remaining[&0], 0);
+    }
+
+    #[test]
+    fn advance_moves_to_next_round_then_finishes() {
+        let base = u("https://x.com/");
+        let a = u("https://x.com/a.html");
+        let mut s = State::new(&base);
+
+        let (k, _) = s.pop().unwrap();
+        let found = UrlResult {
+            file: Some(("html".into(), 1)),
+            discovered: vec![a.clone()],
+        };
+        assert!(s.complete(k, found));
+        assert_eq!(s.advance(k), Some(1)); // round 1 has 1 URL
+        assert_eq!(s.round, 1);
+        assert_eq!(s.remaining[&1], 1);
+
+        let (k, url) = s.pop().unwrap();
+        assert_eq!((k, url), (1, a));
+        assert!(s.complete(k, UrlResult::default())); // a.html discovered nothing
+        assert_eq!(s.advance(k), None); // round 2 empty → done
+        assert!(s.done);
+        assert_eq!(s.stats.num_files, 1);
     }
 }
