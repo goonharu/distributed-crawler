@@ -177,6 +177,32 @@ pub async fn complete(con: &mut MultiplexedConnection, job: &str, k: u64, result
     push_and_decrement(con, job, k, &claimed).await
 }
 
+/// Called only by the worker whose `complete` returned true for round `k` of `job`.
+/// Opens round k+1 (counter BEFORE round, invariant 2), or marks the job done.
+/// Returns the size of the new round, or None if the job is done.
+pub async fn advance(con: &mut MultiplexedConnection, job: &str, k: u64) -> Result<Option<u64>> {
+    let next = k + 1;
+    let n: u64 = con.llen(keys::frontier(job, next)).await?;
+
+    if n == 0 {
+        let _: () = redis::pipe()
+            .atomic()
+            .set(keys::status(job), "done").ignore()
+            .zrem(keys::ACTIVE, job).ignore()
+            .query_async(con)
+            .await?;
+        return Ok(None);
+    }
+
+    let _:() = redis::pipe()
+        .atomic()
+        .set(keys::remaining(job, next), n).ignore() // FIRST
+        .set(keys::round(job), next).ignore() // SECOND
+        .query_async(con)
+        .await?;
+    Ok(Some(n))
+}
+
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
 mod keys {
     pub const ACTIVE: &str = "jobs:active";
