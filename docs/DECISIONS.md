@@ -334,3 +334,18 @@ wrong shape for Redis) · per-round spawn + `join_all` (skips the countdown).
 `DECR remaining:k`.** Otherwise the job can be marked done while the last
 URL's stats are still missing, and `crawl stats` would under-count.
 `State::complete` enforces the order by construction.
+
+---
+
+## Decision 16 — Scheme normalization on the base's host
+
+Discovered links (and redirect targets) on the base's **host** get the base's
+**scheme** before the scope check and before dedup (`urls::match_base_scheme`).
+Links with an explicit non-default port, or on other hosts, are untouched.
+**Why:** servers behind HTTPS proxies often emit `http://` links/redirects.
+quotes.toscrape.com 308-redirects every `/author/X` to `http://…/author/X/`;
+the strict string prefix silently dropped all 50 author pages.
+**Considered:** strict prefix (silent data loss) · scheme-insensitive scope but
+fetch as written (extra hop, double counting http+https) · rewrite to base
+scheme ✅ (no extra hop, http/https duplicates collapse). If a page exists only
+over the other scheme, it shows up as `broken` (fails loudly, not silently).
