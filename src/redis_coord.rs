@@ -8,7 +8,9 @@ use redis::aio::MultiplexedConnection;
 use redis::AsyncCommands;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
+use std::collections::HashMap;
 
+use crate::stats::WebStats;
 use crate::crawl::UrlResult;
 
 /// Where Redis is by default (the docker-compose setup on this machine).
@@ -202,6 +204,43 @@ pub async fn advance(con: &mut MultiplexedConnection, job: &str, k: u64) -> Resu
         .query_async(con)
         .await?;
     Ok(Some(n))
+}
+
+/// What `crawl stats` can say about a job.
+#[derive(Debug, PartialEq)]
+pub enum JobStats {
+    NoSuchJob,
+    NotDone,
+    Done(WebStats),
+}
+
+/// The job's final Webstats, only once it's done (the spec: no partial numbers).
+pub async fn read_stats(con: &mut MultiplexedConnection, job: &str) -> Result<JobStats> {
+    let (url, status): (Option<String>, Option<String>) = redis::pipe()
+        .get(keys::url(job))
+        .get(keys::status(job))
+        .query_async(con)
+        .await?;
+    if url.is_none() {
+        return Ok(JobStats::NoSuchJob);
+    }
+    if status.as_deref() != Some("done") {
+        return Ok(JobStats::NotDone);
+    }
+
+    let (files, words, exts): (Option<usize>, Option<u64>, HashMap<String, usize>) = redis::pipe()
+        .get(keys::files(job))
+        .get(keys::words(job))
+        .hgetall(keys::exts(job))
+        .query_async(con)
+        .await?;
+    let num_exts = exts.len();
+    Ok(JobStats::Done(WebStats {
+        num_files: files.unwrap_or(0),
+        num_exts,
+        ext_counts: exts,
+        total_word_count: words.unwrap_or(0),
+    }))
 }
 
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
@@ -422,5 +461,21 @@ mod tests {
         let files: u64 = con.get(keys::files(&id)).await.unwrap();
         let words: u64 = con.get(keys::words(&id)).await.unwrap();
         assert_eq!((status.as_str(), active, files, words), ("done", None, 3, 15));
+
+        let JobStats::Done(stats) = read_stats(&mut con, &id).await.unwrap() else {
+            panic!("finished job should have stats");
+        };
+        assert_eq!((stats.num_files, stats.num_exts, stats.total_word_count), (3, 2, 15));
+        assert_eq!(stats.ext_counts["html"], 2);
+        assert_eq!(stats.ext_counts["png"], 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn stats_for_unknown_and_unfinished_jobs() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        assert_eq!(read_stats(&mut con, "no-such-job").await.unwrap(), JobStats::NoSuchJob);
+        let (id, _) = fresh_job_with_base_popped(&mut con).await;
+        assert_eq!(read_stats(&mut con, &id).await.unwrap(), JobStats::NotDone);
     }
 }
