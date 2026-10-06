@@ -419,3 +419,17 @@ reordering couldn't reintroduce Bug 2) at zero cost (still one round trip), and 
 ordered + transaction ✅.
 `LLEN frontier:{k+1}` is exact because all pushes into it happen before round k's
 last DECR (invariant 1), and nobody pops it until `round` is set.
+
+---
+
+## Decision 21 — `status` numbers
+
+- **crawled** = explicit counter `job:{id}:crawled` (INCRBY in `complete`'s second
+  pipeline, before the DECR) — every finished URL: files, broken links, redirects.
+- **frontier** = `LLEN frontier:k + LLEN frontier:{k+1}` (waiting now + found for next round).
+- **in flight** = `remaining:k − LLEN frontier:k` (round-k URLs being crawled right now).
+- Also shown: round, files found so far, running/done.
+The five reads happen in one read-only `MULTI/EXEC`, so a snapshot is self-consistent.
+**Considered:** derive crawled from `SCARD seen` (no new key, but briefly over-counts
+between `complete`'s two pipelines) · explicit counter ✅ (exact, no extra round trip).
+`stats` returns NoSuchJob / NotDone / Done(WebStats) — never partial numbers.
