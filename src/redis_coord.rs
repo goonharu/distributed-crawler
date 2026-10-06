@@ -93,6 +93,12 @@ pub async fn submit(con: &mut MultiplexedConnection, base: &Url) -> Result<Submi
     Ok(Submitted::New(id))
 }
 
+/// visit every job once, starting at `start` and wrapping around.
+/// eg. jobs [a, b, c], start 1 -> b, c, a.
+fn rotated(jobs: &[String], start: usize) -> impl Iterator<Item = &String> {
+    let n = jobs.len().max(1);
+    jobs.iter().cycle().skip(start % n).take(jobs.len())
+}
 
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
 mod keys {
@@ -194,5 +200,15 @@ mod tests {
             panic!("first submit should create a job");
         };
         assert_eq!(submit(&mut con, &base).await.unwrap(), Submitted::Existing(id));
+    }
+
+    #[test]
+    fn rotation_visits_every_job_once() {
+        let jobs: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let order = |start| rotated(&jobs, start).cloned().collect::<Vec<_>>();
+        assert_eq!(order(0), ["a", "b", "c"]);
+        assert_eq!(order(1), ["b", "c", "a"]);
+        assert_eq!(order(5), ["c", "a", "b"]); // 5 % 3 = 2
+        assert_eq!(rotated(&[], 7).count(), 0);
     }
 }
