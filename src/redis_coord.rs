@@ -9,6 +9,7 @@ use redis::AsyncCommands;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 use std::collections::HashMap;
+use std::fmt;
 
 use crate::stats::WebStats;
 use crate::crawl::UrlResult;
@@ -240,6 +241,67 @@ pub async fn read_stats(con: &mut MultiplexedConnection, job: &str) -> Result<Jo
         num_exts,
         ext_counts: exts,
         total_word_count: words.unwrap_or(0),
+    }))
+}
+
+/// A progress snapshot of one job (Decision 21).
+#[derive(Debug, PartialEq)]
+pub struct JobStatus {
+    pub round: u64,
+    pub crawled: u64,
+    pub frontier: u64,
+    pub in_flight: u64,
+    pub files: u64,
+    pub done: bool,
+}
+
+impl fmt::Display for JobStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "crawled {:<6} frontier {:<6} in flight {:<3} round {:<3} files {:<6} {}",
+            self.crawled,
+            self.frontier,
+            self.in_flight,
+            self.round,
+            self.files,
+            if self.done { "done" } else { "running" }
+        )
+    }
+}
+
+/// Snapshot of a job's progress, or None if there is no such job.
+pub async fn read_status(con: &mut MultiplexedConnection, job: &str) -> Result<Option<JobStatus>> {
+    let (url, status, round): (Option<String>, Option<String>, Option<u64>) = redis::pipe()
+        .get(keys::url(job))
+        .get(keys::status(job))
+        .get(keys::round(job))
+        .query_async(con)
+        .await?;
+    if url.is_none() {
+        return Ok(None);
+    }
+    let k = round.unwrap_or(0);
+
+    let (current, next, remaining, crawled, files): (u64, u64, Option<i64>, Option<u64>, Option<u64>) =
+        redis::pipe()
+            .atomic()
+            .llen(keys::frontier(job, k))
+            .llen(keys::frontier(job, k + 1))
+            .get(keys::remaining(job, k))
+            .get(keys::crawled(job))
+            .get(keys::files(job))
+            .query_async(con)
+            .await?;
+    let remaining = remaining.unwrap_or(0).max(0) as u64;
+
+    Ok(Some(JobStatus {
+        round: k,
+        crawled: crawled.unwrap_or(0),
+        frontier: current + next,
+        in_flight: remaining.saturating_sub(current),
+        files: files.unwrap_or(0),
+        done: status.as_deref() == Some("done"),
     }))
 }
 
@@ -477,5 +539,27 @@ mod tests {
         assert_eq!(read_stats(&mut con, "no-such-job").await.unwrap(), JobStats::NoSuchJob);
         let (id, _) = fresh_job_with_base_popped(&mut con).await;
         assert_eq!(read_stats(&mut con, &id).await.unwrap(), JobStats::NotDone);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn status_tracks_waiting_and_in_flight() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        assert_eq!(read_status(&mut con, "no-such-job").await.unwrap(), None);
+
+        let base = Url::parse(&format!("https://test.invalid/{}/", random_id())).unwrap();
+        let Submitted::New(id) = submit(&mut con, &base).await.unwrap() else { panic!() };
+
+        let before = read_status(&mut con, &id).await.unwrap().unwrap();
+        assert_eq!((before.frontier, before.in_flight, before.crawled), (1, 0, 0)); // base waiting
+
+        pop_from_job(&mut con, &id).await.unwrap();
+        let during = read_status(&mut con, &id).await.unwrap().unwrap();
+        assert_eq!((during.frontier, during.in_flight, during.crawled), (0, 1, 0)); // base being crawled
+
+        assert!(complete(&mut con, &id, 0, UrlResult::default()).await.unwrap());
+        advance(&mut con, &id, 0).await.unwrap();
+        let after = read_status(&mut con, &id).await.unwrap().unwrap();
+        assert_eq!((after.frontier, after.in_flight, after.crawled, after.done), (0, 0, 1, true));
     }
 }
