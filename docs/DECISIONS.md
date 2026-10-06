@@ -314,3 +314,23 @@ with no hard limits (unbounded).
 **Why:** a stalled request no longer blocks a BFS round for 120 s
 (mitigates the straggler cost of Decision 1), while the guardrails keep
 false timeouts unlikely, protecting "same answer for any N".
+
+---
+
+## Decision 14 — Concurrency within a node: **shared Redis-shaped state behind a Mutex**
+
+`concurrent.rs`: a `State` struct with one field per future Redis key
+(`seen`, `round`, `frontier:{k}`, `remaining:{k}`, `status`, stats), shared by
+10 worker tasks as `Arc<Mutex<State>>`. Each lock acquisition corresponds to
+one Redis command (or short sequence) in Step 4. The lock is never held across
+`.await` (the HTTP request runs unlocked).
+**Considered:** shared state + lock ✅ · coordinator task + channels (actor;
+wrong shape for Redis) · per-round spawn + `join_all` (skips the countdown).
+**Why:** Lecture 5's progression — same BFS loop, "concurrent data structures"
+(Step 3) → "centrally-synchronized concurrent data structures" (Step 4, Redis).
+
+### Invariant 1 (updated)
+**All writes for a URL — its stats AND its children — happen before its
+`DECR remaining:k`.** Otherwise the job can be marked done while the last
+URL's stats are still missing, and `crawl stats` would under-count.
+`State::complete` enforces the order by construction.
