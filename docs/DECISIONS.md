@@ -374,3 +374,33 @@ Popping is two commands, so the round may advance between them. Safe because:
    `frontier:k` was popped and completed — so the list is already empty.
 A stale `k` therefore finds an empty list and the worker simply retries.
 It can never pop a URL into the wrong round.
+
+---
+
+## Decision 18 — Stats in Redis: **one key per stat**
+
+`job:{id}:files` (INCRBY), `job:{id}:words` (INCRBY), `job:{id}:exts` (HASH,
+HINCRBY ext 1); `num_exts` = `HLEN exts`. Reading stats = GET, GET, HGETALL.
+**Considered:** one key per stat ✅ · one mixed hash (needs prefix parsing) ·
+per-URL results hash (idempotent but O(URLs) extra memory and a full scan).
+**Extra-challenge route (not built):** keep this layout; make crash-safety come from
+*how* results are committed — `LMOVE` frontier→processing + lease key with token/TTL,
+then a `WATCH`-guarded `MULTI/EXEC` commit (stats, child pushes, `LREM processing`,
+`DEL lease`, `DECR`) that is rejected if the lease changed. `seen` becomes a hash
+url → claiming parent so a retried parent can re-push its own children. Needs one
+connection per worker (WATCH is per-connection). The round barrier keeps working:
+`remaining:k` only drops on a successful commit.
+
+---
+
+## Decision 19 — `complete` as **two pipelines**
+
+Pipeline 1: stats INCRBY/HINCRBY + one `SADD seen` per child (replies say which
+children we claimed). Pipeline 2: one `RPUSH frontier:{k+1}` of our claimed children,
+then `DECRBY remaining:k`. Two round trips per URL regardless of link count.
+Invariant 1 holds because pipeline 1 completes before pipeline 2 is sent, and Redis
+executes one connection's commands in order.
+**Considered:** one command at a time (~2 round trips per link) · two pipelines ✅ ·
+one MULTI/EXEC (impossible: RPUSH depends on SADD replies, which would need Lua).
+**Key insight:** our invariants are *ordering* rules, so the worker never needs
+multi-command atomicity — only order, which pipelines preserve.
