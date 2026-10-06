@@ -1,11 +1,22 @@
 // Concurrent single process crawler
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use anyhow::{Context, Result};
+use reqwest::Client;
 use url::Url;
 
-use crate::crawl::UrlResult;
+use crate::crawl::{crawl_url, UrlResult};
+use crate::fetch::build_client;
+use crate::rtt::RttTable;
 use crate::stats::WebStats;
+
+/// a fixed pool of 10 workers -> at most 10 requests in flight.
+const WORKERS: usize = 10;
+/// How long an idle worker waits before checking for work again.
+const IDLE_POLL: Duration = Duration::from_millis(50);
 
 /// Everything Redis will hold for a job in Step 4, one field per key.
 #[derive(Debug)]
@@ -80,6 +91,56 @@ impl State {
     }
 }
 
+
+/// One worker: pop, crawl (lock NOT held), complete, maybe advance. Repeat until done.
+async fn worker(state: Arc<Mutex<State>>, client: Client, rtt: Arc<RttTable>, base: Url) {
+    loop {
+        let next = {
+            let mut s = state.lock().expect("state lock poisoned");
+            if s.done {
+                return;
+            }
+            s.pop()
+        }; // lock released here
+
+        let Some((k, url)) = next else {
+            tokio::time::sleep(IDLE_POLL).await; // round k still finished elsewhere
+            continue;
+        };
+
+        let result = crawl_url(&client, &rtt, &base, &url).await;
+
+        {
+            let mut s = state.lock().expect("state lock poisoned");
+            if s.complete(k, result) {
+                match s.advance(k) {
+                    Some(n) => eprintln!("round {}: {n} URLs", k + 1),
+                    None => eprintln!("done after round {k}"),
+                }
+            }
+        } // lock released here
+    }
+}
+
+/// Crawl everything under `base` with WORKERS concurrent worker.
+pub async fn crawl_site(base: &Url) -> Result<WebStats> {
+    let client = build_client()?;
+    let rtt = Arc::new(RttTable::default());
+    let state = Arc::new(Mutex::new(State::new(base)));
+    eprintln!("round 0: 1 URL");
+
+    let mut handles = Vec::with_capacity(WORKERS);
+    for _ in 0..WORKERS {
+    let task = worker(Arc::clone(&state), client.clone(), Arc::clone(&rtt), base.clone());
+        handles.push(tokio::spawn(task));
+    }
+    for handle in handles {
+        handle.await.context("a worker task panicked")?;
+    }
+
+    let stats = state.lock().expect("state lock poisoned").stats.clone();
+    Ok(stats)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +209,14 @@ mod tests {
         assert_eq!(s.advance(k), None); // round 2 empty → done
         assert!(s.done);
         assert_eq!(s.stats.num_files, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs network access; slow (crawls the site twice)"]
+    async fn concurrent_matches_sequential() {
+        let base = u("https://quotes.toscrape.com/");
+        let sequential = crate::local::crawl_site(&base).await.unwrap();
+        let concurrent = crawl_site(&base).await.unwrap();
+        assert_eq!(concurrent, sequential);
     }
 }
