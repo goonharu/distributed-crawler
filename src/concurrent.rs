@@ -35,6 +35,13 @@ impl State {
             stats: WebStats::default(),
         }
     }
+
+    /// `Get round` then `LPOP frontier:{round}`. Returns the URL with its round.
+    fn pop(&mut self) -> Option<(u64, Url)> {
+        let k = self.round;
+        let url = self.frontiers.get_mut(&k)?.pop_front()?;
+        Some((k, url))
+    }
 }
 
 #[cfg(test)]
@@ -54,5 +61,13 @@ mod tests {
         assert_eq!(s.frontiers[&0], VecDeque::from([base]));
         assert_eq!(s.remaining[&0], 1);
         assert!(!s.done);
+    }
+
+    #[test]
+    fn pop_takes_from_current_round() {
+        let base = u("https://x.com/");
+        let mut s = State::new(&base);
+        assert_eq!(s.pop(), Some((0, base)));
+        assert_eq!(s.pop(), None); // round 0 is empty now; round 1 doesn't exist yet
     }
 }
