@@ -115,6 +115,18 @@ async fn pop_from_job(con: &mut MultiplexedConnection, job: &str) -> Result<Opti
     Ok(Some((k, url)))
 }
 
+/// Take the next URL from any active job, scanning jobs round-robin from `start`
+/// Returns the job ID, the URL's round, and the URL.
+pub async fn pop(con: &mut MultiplexedConnection, start: usize) -> Result<Option<(String, u64, Url)>> {
+    let jobs: Vec<String> = con.zrange(keys::ACTIVE, 0, -1).await?;
+    for job in rotated(&jobs, start) {
+        if let Some((k, url)) = pop_from_job(con, job).await? {
+            return Ok(Some((job.clone(), k, url)));
+        }
+    }
+    Ok(None)
+}
+
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
 mod keys {
     pub const ACTIVE: &str = "jobs:active";
