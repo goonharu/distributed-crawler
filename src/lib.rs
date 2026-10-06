@@ -1,4 +1,5 @@
 pub mod crawl;
+pub mod concurrent;
 pub mod fetch;
 pub mod local;
 pub mod parse;
