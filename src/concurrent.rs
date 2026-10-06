@@ -2,21 +2,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use anyhow::{Context, Result};
-use reqwest::Client;
+use anyhow::Result;
 use url::Url;
 
-use crate::crawl::{crawl_url, UrlResult};
-use crate::fetch::build_client;
-use crate::rtt::RttTable;
+use crate::coordinator::Coordinator;
+use crate::crawl::UrlResult;
 use crate::stats::WebStats;
-
-/// a fixed pool of 10 workers -> at most 10 requests in flight.
-const WORKERS: usize = 10;
-/// How long an idle worker waits before checking for work again.
-const IDLE_POLL: Duration = Duration::from_millis(50);
+use crate::worker::{run_pool, WORKERS};
 
 /// Everything Redis will hold for a job in Step 4, one field per key.
 #[derive(Debug)]
@@ -64,13 +57,13 @@ impl State {
         }
         for child in result.discovered {
             if self.seen.insert(child.clone()) {
-                /// SADD seen -> 1
+                // SADD seen -> 1
                 self.frontiers.entry(k + 1).or_default().push_back(child); // RPUSH frontier:{k+1}
             }
         }
         let left = self.remaining.entry(k).or_insert(0); // DECR (missing key counts as 0)
         *left -= 1;
-        /// a safety alarm: checks the condition in debug build
+        // a safety alarm: checks the condition in debug build
         debug_assert!(*left >= 0, "remaining count went below 0 for round {k}");
         *left == 0
     }
@@ -97,55 +90,20 @@ impl State {
 }
 
 
-/// One worker: pop, crawl (lock NOT held), complete, maybe advance. Repeat until done.
-async fn worker(state: Arc<Mutex<State>>, client: Client, rtt: Arc<RttTable>, base: Url) {
-    loop {
-        let next = {
-            let mut s = state.lock().expect("state lock poisoned");
-            if s.done {
-                return;
-            }
-            s.pop()
-        }; // lock released here
-
-        let Some((k, url)) = next else {
-            tokio::time::sleep(IDLE_POLL).await; // round k still finished elsewhere
-            continue;
-        };
-
-        let result = crawl_url(&client, &rtt, &base, &url).await;
-
-        {
-            let mut s = state.lock().expect("state lock poisoned");
-            if s.complete(k, result) {
-                match s.advance(k) {
-                    Some(n) => eprintln!("round {}: {n} URLs", k + 1),
-                    None => eprintln!("done after round {k}"),
-                }
-            }
-        } // lock released here
-    }
-}
-
-/// Crawl everything under `base` with WORKERS concurrent worker.
+/// Crawl everything under `base` in this process, with the shared worker loop.
 pub async fn crawl_site(base: &Url) -> Result<WebStats> {
-    let client = build_client()?;
-    let rtt = Arc::new(RttTable::default());
     let state = Arc::new(Mutex::new(State::new(base)));
-    eprintln!("round 0: 1 URL");
+    eprintln!("round 0: 1 URLs");
 
-    let mut handles = Vec::with_capacity(WORKERS);
-    for _ in 0..WORKERS {
-    let task = worker(Arc::clone(&state), client.clone(), Arc::clone(&rtt), base.clone());
-        handles.push(tokio::spawn(task));
-    }
-    for handle in handles {
-        handle.await.context("a worker task panicked")?;
-    }
+    let coords = (0..WORKERS)
+        .map(|_| Coordinator::Memory { state: Arc::clone(&state), base: base.clone() })
+        .collect();
+    run_pool(coords).await?;
 
     let stats = state.lock().expect("state lock poisoned").stats.clone();
     Ok(stats)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
