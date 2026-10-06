@@ -433,3 +433,17 @@ The five reads happen in one read-only `MULTI/EXEC`, so a snapshot is self-consi
 **Considered:** derive crawled from `SCARD seen` (no new key, but briefly over-counts
 between `complete`'s two pipelines) · explicit counter ✅ (exact, no extra round trip).
 `stats` returns NoSuchJob / NotDone / Done(WebStats) — never partial numbers.
+
+---
+
+## Decision 15 — Code structure: **B2, enum dispatch**
+
+`Coordinator` enum with `Memory` (Arc<Mutex<State>>, one job) and `Redis`
+(MultiplexedConnection + per-worker base-URL cache) variants; ONE worker loop in
+`worker.rs` drives both. Built "pieces first, unify last": every Redis operation was
+written and tested as a plain function before the enum existed.
+**Considered:** two separate loops (A) · trait + generics (B1; async-trait `Send`
+complexity) · enum dispatch ✅ (one loop, no trait/`Send` detour; ideal for a fixed,
+small set of backends) · Redis only (C).
+`complete` and `advance` are separate calls for both backends — safe because nobody
+can pop round k+1 until `advance` sets the round (the invariants, not a lock).
