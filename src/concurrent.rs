@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use url::Url;
 
+use crate::crawl::UrlResult;
 use crate::stats::WebStats;
 
 /// Everything Redis will hold for a job in Step 4, one field per key.
@@ -42,6 +43,25 @@ impl State {
         let url = self.frontiers.get_mut(&k)?.pop_front()?;
         Some((k, url))
     }
+
+    /// Everything that happens when a worker finishes a URL from round `k`.
+    /// Invariant 1: the URL's stats and children are written BEFORE the decrement.
+    /// Returns true if this was the last URL of round k (DECR returned 0).
+    fn complete(&mut self, k: u64, result: UrlResult) -> bool {
+        if let Some((ext, words)) = result.file {
+            self.stats.record_file(&ext, words); // stats keys (HINCRBY / INCRBY)
+        }
+        for child in result.discovered {
+            if self.seen.insert(child.clone()) {
+                /// SADD seen -> 1
+                self.frontiers.entry(k + 1).or_default().push_back(child); // RPUSH frontier:{k+1}
+            }
+        }
+        let left = self.remaining.entry(k).or_insert(0); // DECR (missing key counts as 0)
+        *left -= 1;
+        debug_assert!(*left >= 0, "remaining count went below 0 for round {k}");
+        *left == 0
+    }
 }
 
 #[cfg(test)]
@@ -69,5 +89,24 @@ mod tests {
         let mut s = State::new(&base);
         assert_eq!(s.pop(), Some((0, base)));
         assert_eq!(s.pop(), None); // round 0 is empty now; round 1 doesn't exist yet
+    }
+
+    #[test]
+    fn complete_dedups_children_and_counts_down() {
+        let base = u("https://x.com/");
+        let (a, b) = (u("https://x.com/a.html"), u("https://x.com/b.html"));
+        let mut s = State::new(&base);
+        let (k, _) = s.pop().unwrap();
+
+        let result = UrlResult {
+            file: Some(("html".to_string(), 40)),
+            discovered: vec![a.clone(), b.clone(), a.clone(), base.clone()],
+        };
+        assert!(s.complete(k, result)); // last (only) URL of round 0
+
+        assert_eq!(s.frontiers[&1], VecDeque::from([a, b])); // a once; base already seen
+        assert_eq!(s.stats.num_files, 1);
+        assert_eq!(s.stats.total_word_count, 40);
+        assert_eq!(s.remaining[&0], 0);
     }
 }
