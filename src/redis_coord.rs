@@ -382,4 +382,37 @@ mod tests {
         let next_round: u64 = con.llen(keys::frontier(&id, 1)).await.unwrap();
         assert_eq!((files, next_round), (None, 0)); // no stats written, nothing queued
     }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn full_job_lifecycle_in_redis() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        let (id, base) = fresh_job_with_base_popped(&mut con).await;
+        let a = base.join("a.html").unwrap();
+        let b = base.join("b.png").unwrap();
+
+        // Round 0: the base page is HTML and links to a and b.
+        let page = UrlResult { file: Some(("html".into(), 10)), discovered: vec![a.clone(), b.clone()] };
+        assert!(complete(&mut con, &id, 0, page).await.unwrap());
+        assert_eq!(advance(&mut con, &id, 0).await.unwrap(), Some(2));
+        let round: u64 = con.get(keys::round(&id)).await.unwrap();
+        let remaining: i64 = con.get(keys::remaining(&id, 1)).await.unwrap();
+        assert_eq!((round, remaining), (1, 2));
+
+        // Round 1: a is HTML with no links, b is an image. Order of completion doesn't matter.
+        assert_eq!(pop_from_job(&mut con, &id).await.unwrap(), Some((1, a.clone())));
+        assert_eq!(pop_from_job(&mut con, &id).await.unwrap(), Some((1, b.clone())));
+        let img = UrlResult { file: Some(("png".into(), 0)), discovered: vec![] };
+        assert!(!complete(&mut con, &id, 1, img).await.unwrap()); // 1 left
+        let html = UrlResult { file: Some(("html".into(), 5)), discovered: vec![] };
+        assert!(complete(&mut con, &id, 1, html).await.unwrap()); // last one
+        assert_eq!(advance(&mut con, &id, 1).await.unwrap(), None); // round 2 empty → done
+
+        // Finished: status done, removed from active, stats complete.
+        let status: String = con.get(keys::status(&id)).await.unwrap();
+        let active: Option<f64> = con.zscore(keys::ACTIVE, &id).await.unwrap();
+        let files: u64 = con.get(keys::files(&id)).await.unwrap();
+        let words: u64 = con.get(keys::words(&id)).await.unwrap();
+        assert_eq!((status.as_str(), active, files, words), ("done", None, 3, 15));
+    }
 }
