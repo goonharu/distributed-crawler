@@ -20,7 +20,7 @@ const IDLE_POLL: Duration = Duration::from_millis(50);
 
 /// Everything Redis will hold for a job in Step 4, one field per key.
 #[derive(Debug)]
-struct State {
+pub(crate) struct State {
     /// `job:{id}:seen`
     seen: HashSet<Url>,
     /// `job:{id}:round`
@@ -37,7 +37,7 @@ struct State {
 
 impl State {
     /// What `submit` will write: seen = {base}, frontier:0 = [base], remaining:0 = 1, round = 0.
-    fn new(base: &Url) -> Self {
+    pub(crate) fn new(base: &Url) -> Self {
         Self {
             seen: HashSet::from([base.clone()]),
             round: 0,
@@ -49,7 +49,7 @@ impl State {
     }
 
     /// `Get round` then `LPOP frontier:{round}`. Returns the URL with its round.
-    fn pop(&mut self) -> Option<(u64, Url)> {
+    pub(crate) fn pop(&mut self) -> Option<(u64, Url)> {
         let k = self.round;
         let url = self.frontiers.get_mut(&k)?.pop_front()?;
         Some((k, url))
@@ -58,7 +58,7 @@ impl State {
     /// Everything that happens when a worker finishes a URL from round `k`.
     /// Invariant 1: the URL's stats and children are written BEFORE the decrement.
     /// Returns true if this was the last URL of round k (DECR returned 0).
-    fn complete(&mut self, k: u64, result: UrlResult) -> bool {
+    pub(crate) fn complete(&mut self, k: u64, result: UrlResult) -> bool {
         if let Some((ext, words)) = result.file {
             self.stats.record_file(&ext, words); // stats keys (HINCRBY / INCRBY)
         }
@@ -78,7 +78,7 @@ impl State {
     /// Called only by the worker whose `complete` returned true for round `k`.
     /// Invariant 2: remaining:{k+1} is set BEFORE round moves to k+1.
     /// Returns the size of the new round, or None if the job is done.
-    fn advance(&mut self, k: u64) -> Option<usize> {
+    pub(crate) fn advance(&mut self, k: u64) -> Option<usize> {
         let next = k + 1;
         let n = self.frontiers.get(&next).map_or(0, VecDeque::len); // LLEN frontier:{k+1}
         if n == 0 {
@@ -88,6 +88,11 @@ impl State {
         self.remaining.insert(next, n as i64); // SET remaining:{k+1} = n <- FIRST
         self.round = next; // SET round = k+1 <- SECOND
         Some(n)
+    }
+
+    /// Has the job finished (status == done)?
+    pub(crate) fn is_done(&self) -> bool {
+        self.done
     }
 }
 

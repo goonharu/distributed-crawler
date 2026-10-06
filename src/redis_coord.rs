@@ -132,6 +132,13 @@ pub async fn pop(con: &mut MultiplexedConnection, start: usize) -> Result<Option
     Ok(None)
 }
 
+/// A job's base URL (its scope). Every job has one from the moment its ID is claimed.
+pub async fn job_base(con: &mut MultiplexedConnection, job: &str) -> Result<Url> {
+    let raw: Option<String> = con.get(keys::url(job)).await?;
+    let raw = raw.with_context(|| format!("job {job} has no base URL"))?;
+    Url::parse(&raw).with_context(|| format!("job {job} has a bad base URL: {raw}"))
+}
+
 /// Pipeline 1 of `complete`: write this URL's stats and try to claim every child.
 /// One round trip. Returns the children WE claimed (their SADD returned 1), in order.
 async fn record_and_claim(con: &mut MultiplexedConnection, job: &str, file: Option<(String, u64)>, children: Vec<Url>,) -> Result<Vec<Url>> {
