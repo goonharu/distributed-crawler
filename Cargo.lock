@@ -243,6 +243,7 @@ name = "distributed-crawler"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rand",
  "redis",
  "reqwest",
  "scraper",

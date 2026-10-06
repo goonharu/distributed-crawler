@@ -19,9 +19,15 @@ pub async fn connect(redis_url: &str) -> Result<MultiplexedConnection> {
         .with_context(|| format!("connecting to Redis at {redis_url}"))
 }
 
+/// A random 4-hex-character job iD, like "7f3a"
+fn random_id() -> String {
+    format!("{:04x}", rand::random::<u16>())
+}
+
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
 mod keys {
     pub const ACTIVE: &str = "jobs:active";
+    pub const BY_URL: &str = "jobs:by_url";
 
     pub fn url(job: &str) -> String {
         format!("job:{job}:url")
@@ -66,5 +72,14 @@ mod tests {
         let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
         let pong: String = redis::cmd("PING").query_async(&mut con).await.unwrap();
         assert_eq!(pong, "PONG");
+    }
+
+    #[test]
+    fn random_ids_are_four_hex_chars() {
+        for _ in 0..100 {
+            let id = random_id();
+            assert_eq!(id.len(), 4, "{id}");
+            assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
+        }
     }
 }
