@@ -24,7 +24,7 @@ pub struct Task {
 }
 
 /// Where the crawl state lives. Every worker owns its own `Coordinator` value.
-pub enum Coordinator {
+pub(crate) enum Coordinator {
     /// Step 3: one job, held in this process's memory.
     Memory { state: Arc<Mutex<State>>, base: Url },
     /// Step 4: any number of jobs, held in Redis. `bases` caches each job's base URL.

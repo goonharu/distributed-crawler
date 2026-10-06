@@ -43,7 +43,7 @@ async fn worker(mut coord: Coordinator, client: Client, rtt: Arc<RttTable>, id: 
 }
 
 /// Run one worker per coordinator, until all of them return.
-pub async fn run_pool(coords: Vec<Coordinator>) -> Result<()> {
+pub(crate) async fn run_pool(coords: Vec<Coordinator>) -> Result<()> {
     let client = build_client()?;
     let rtt = Arc::new(RttTable::default());
 
