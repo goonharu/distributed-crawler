@@ -100,6 +100,21 @@ fn rotated(jobs: &[String], start: usize) -> impl Iterator<Item = &String> {
     jobs.iter().cycle().skip(start % n).take(jobs.len())
 }
 
+/// `GET round` then `LPOP fronter:{round}` for one job.
+/// Safe even if the round advances in between: an old round's list is always empty.
+async fn pop_from_job(con: &mut MultiplexedConnection, job: &str) -> Result<Option<(u64, Url)>> {
+    let round: Option<u64> = con.get(keys::round(job)).await?;
+    let Some(k) = round else {
+        return Ok(None); // job keys not there, maybe it was deleted, nothing to do
+    };
+    let popped: Option<String> = con.lpop(keys::frontier(job, k), None).await?;
+    let Some(raw) = popped else {
+        return Ok(None); // round k fully handed out (or stale k): try again later
+    };
+    let url = Url::parse(&raw).with_context(|| format!("bad URL in job {job} frontier: {raw}"))?;
+    Ok(Some((k, url)))
+}
+
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
 mod keys {
     pub const ACTIVE: &str = "jobs:active";
@@ -210,5 +225,16 @@ mod tests {
         assert_eq!(order(1), ["b", "c", "a"]);
         assert_eq!(order(5), ["c", "a", "b"]); // 5 % 3 = 2
         assert_eq!(rotated(&[], 7).count(), 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn pop_from_job_takes_the_base_then_nothing() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        let base = Url::parse(&format!("https://test.invalid/{}/", random_id())).unwrap();
+        let Submitted::New(id) = submit(&mut con, &base).await.unwrap() else { panic!() };
+
+        assert_eq!(pop_from_job(&mut con, &id).await.unwrap(), Some((0, base)));
+        assert_eq!(pop_from_job(&mut con, &id).await.unwrap(), None);
     }
 }
