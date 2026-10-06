@@ -155,6 +155,18 @@ mod keys {
     pub fn remaining(job: &str, k: u64) -> String {
         format!("job:{job}:remaining:{k}")
     }
+
+    pub fn files(job: &str) -> String {
+        format!("job:{job}:files")
+    }
+
+    pub fn words(job: &str) -> String {
+        format!("job:{job}:words")
+    }
+
+    pub fn exts(job: &str) -> String {
+        format!("job:{job}:exts")
+    }
 }
 
 #[cfg(test)]
