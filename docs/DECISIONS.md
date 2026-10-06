@@ -364,3 +364,13 @@ over the other scheme, it shows up as `broken` (fails loudly, not silently).
 **Considered:** `INCR` counter IDs (unique by construction, simplest) · random hex ✅
 (matches the spec's look; atomic claim + retry) · hash-of-URL IDs (deterministic,
 but truncated hashes can collide and wrongly merge two URLs).
+
+
+### Why the `GET round` → `LPOP frontier:{k}` gap is safe
+Popping is two commands, so the round may advance between them. Safe because:
+1. `frontier:k` only grows *before* round k starts (pushes come from round k−1,
+   all before their `DECR`, by invariant 1).
+2. Round k advances only after `remaining:k` hits 0, i.e. every URL in
+   `frontier:k` was popped and completed — so the list is already empty.
+A stale `k` therefore finds an empty list and the worker simply retries.
+It can never pop a URL into the wrong round.
