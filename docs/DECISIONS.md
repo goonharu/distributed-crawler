@@ -349,3 +349,18 @@ the strict string prefix silently dropped all 50 author pages.
 fetch as written (extra hop, double counting http+https) · rewrite to base
 scheme ✅ (no extra hop, http/https duplicates collapse). If a page exists only
 over the other scheme, it shows up as `broken` (fails loudly, not silently).
+
+---
+
+## Decision 17 — Job IDs and submit de-duplication
+
+- **IDs:** random 4-hex-char strings (e.g. `7f3a`), claimed with `SET job:{id}:url <url> NX`;
+  on collision, draw another (birthday odds: ~0.08% for 10 jobs; handled, never corrupts).
+- **Same URL → same job:** `HSETNX jobs:by_url <normalized url> <id>` decides atomically.
+  A fast-path `HGET` is only an optimization. If we lose the race, we `DEL` our claimed ID
+  and return the winner's.
+- **Job creation:** all starting keys written in one `MULTI/EXEC` transaction, with
+  `ZADD jobs:active` last — no node ever sees a half-created job.
+**Considered:** `INCR` counter IDs (unique by construction, simplest) · random hex ✅
+(matches the spec's look; atomic claim + retry) · hash-of-URL IDs (deterministic,
+but truncated hashes can collide and wrongly merge two URLs).
