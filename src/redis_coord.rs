@@ -3,11 +3,14 @@
 // interleave between any two of ours - that is the invariants protect against
 
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use redis::aio::MultiplexedConnection;
+use redis::AsyncCommands;
 
 /// Where Redis is by default (the docker-compose setup on this machine).
 pub const DEFAULT_REDIS_URL: &str = "redis://127.0.0.1:6379";
+/// Give up after this many ID collisions in a row (practically impossible).
+const MAX_ID_ATTEMPTS: usize = 100;
 
 /// Open one connection per process; clone it (cheaply) for every worker task.
 pub async fn connect(redis_url: &str) -> Result<MultiplexedConnection> {
@@ -22,6 +25,20 @@ pub async fn connect(redis_url: &str) -> Result<MultiplexedConnection> {
 /// A random 4-hex-character job iD, like "7f3a"
 fn random_id() -> String {
     format!("{:04x}", rand::random::<u16>())
+}
+
+/// Claim a fresh job ID by creating its `url` key, but only if that key doesn't exist.
+/// `SET ... NX` is atomic, so two submitters can never claim the same ID.
+async fn claim_new_id(con: &mut MultiplexedConnection, url: &str) -> Result<String> {
+    for _ in 0..MAX_ID_ATTEMPTS {
+        let id = random_id();
+        let claimed: bool = con.set_nx(keys::url(&id), url).await?;
+        if claimed {
+            return Ok(id);
+        }
+        // collision: someone else already owns this ID, so draw another
+    }
+    bail!("no free job ID after {MAX_ID_ATTEMPTS} attempts")
 }
 
 /// Every key name in one place. Invariant 3: all job keys are namespaced by job ID.
@@ -81,5 +98,16 @@ mod tests {
             assert_eq!(id.len(), 4, "{id}");
             assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Redis: docker compose up -d"]
+    async fn claimed_ids_are_unique_and_owned() {
+        let mut con = connect(DEFAULT_REDIS_URL).await.unwrap();
+        let a = claim_new_id(&mut con, "https://test.invalid/a/").await.unwrap();
+        let b = claim_new_id(&mut con, "https://test.invalid/b/").await.unwrap();
+        assert_ne!(a, b);
+        let owner: String = con.get(keys::url(&a)).await.unwrap();
+        assert_eq!(owner, "https://test.invalid/a/");
     }
 }
