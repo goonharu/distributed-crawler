@@ -404,3 +404,18 @@ executes one connection's commands in order.
 one MULTI/EXEC (impossible: RPUSH depends on SADD replies, which would need Lua).
 **Key insight:** our invariants are *ordering* rules, so the worker never needs
 multi-command atomicity — only order, which pipelines preserve.
+
+---
+
+## Decision 20 — `advance` writes in a MULTI/EXEC transaction (order kept inside)
+
+Next round: `SET remaining:{k+1} n` then `SET round k+1` inside `MULTI/EXEC`.
+Done: `SET status done` + `ZREM jobs:active` inside `MULTI/EXEC`.
+**Why:** invariant 2 already makes the ordered writes safe; the transaction adds
+defense in depth (no command can run between them, so even a future accidental
+reordering couldn't reintroduce Bug 2) at zero cost (still one round trip), and keeps
+`status` and `jobs:active` from ever disagreeing.
+**Considered:** ordered pipeline only (correct; relies solely on invariant 2) ·
+ordered + transaction ✅.
+`LLEN frontier:{k+1}` is exact because all pushes into it happen before round k's
+last DECR (invariant 1), and nobody pops it until `round` is set.
