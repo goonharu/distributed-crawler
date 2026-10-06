@@ -34,6 +34,17 @@ pub fn in_scope(url: &Url, base: &Url) -> bool {
     url.as_str().starts_with(base.as_str())
 }
 
+/// a link on the base's host gets the base's scheme.
+/// Some servers emit `http://` links/redirects behind HTTPS proxies
+/// (quotes.toscrape.com does this for every author page).
+pub fn match_base_scheme(mut url: Url, base: &Url) -> Url {
+    if url.scheme() != base.scheme() && url.host_str() == base.host_str() && url.port().is_none() {
+        // http <-> https: both are "special" schemes, so this can't fail.
+        let _ = url.set_scheme(base.scheme());
+    }
+    url
+}
+
 // File extensions: taken from the last '.', lowercased.
 // Query string ignored. No extension -> "html".
 pub fn extension(url: &Url) -> String {
@@ -90,5 +101,36 @@ mod tests {
         assert!(in_scope(&u("https://x.com/api/a.html"), &base));
         assert!(!in_scope(&u("https://x.com/img/b.png"), &base));
         assert!(!in_scope(&u("https://other.com/api/a.html"), &base));
+    }
+
+    #[test]
+    fn scheme_matches_base_on_same_host() {
+        let https_base = parse_base("https://x.com/api/").unwrap();
+        let http_base = parse_base("http://x.com/api/").unwrap();
+
+        // same host, other scheme → rewritten
+        assert_eq!(
+            match_base_scheme(u("http://x.com/api/a/"), &https_base).as_str(),
+            "https://x.com/api/a/"
+        );
+        assert_eq!(
+            match_base_scheme(u("https://x.com/api/a/"), &http_base).as_str(),
+            "http://x.com/api/a/"
+        );
+        // already matching → unchanged
+        assert_eq!(
+            match_base_scheme(u("https://x.com/b"), &https_base).as_str(),
+            "https://x.com/b"
+        );
+        // other host → unchanged (and still out of scope later)
+        assert_eq!(
+            match_base_scheme(u("http://other.com/api/"), &https_base).as_str(),
+            "http://other.com/api/"
+        );
+        // explicit non-default port = a different server → unchanged
+        assert_eq!(
+            match_base_scheme(u("http://x.com:8080/api/"), &https_base).as_str(),
+            "http://x.com:8080/api/"
+        );
     }
 }
