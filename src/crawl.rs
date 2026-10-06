@@ -5,7 +5,7 @@ use url::Url;
 use crate::fetch::{fetch, FetchOutcome};
 use crate::parse::parse_html;
 use crate::rtt::RttTable;
-use crate::urls::{extension, in_scope, resolve};
+use crate::urls::{extension, in_scope, match_base_scheme, resolve};
 
 /// What crawling one URL produced.
 #[derive(Debug, Default)]
@@ -50,8 +50,9 @@ pub async fn crawl_url(client: &Client, rtt: &RttTable, base: &Url, url: &Url) -
 /// Resolve raw link strings against the page they came from; keep those under the base
 fn in_scope_links(page: &Url, base: &Url, raw: &[String]) -> Vec<Url> {
     raw.iter()
-        .filter_map(|raw| resolve(page, raw))
-        .filter(|url| in_scope(url, base))
+        .filter_map(|link| resolve(page, link))
+        .map(|link| match_base_scheme(link, base))
+        .filter(|link| in_scope(link, base))
         .collect()
 }
 
@@ -83,5 +84,15 @@ mod tests {
                 "https://x.com/api/all.html"
             ]
         );
+    }
+
+    #[test]
+    fn http_link_on_https_base_is_kept() {
+        let base = Url::parse("https://x.com/api/").unwrap();
+        let page = Url::parse("https://x.com/api/author/Einstein").unwrap();
+        // what quotes.toscrape.com's 308 redirect actually sends
+        let raw = vec!["http://x.com/api/author/Einstein/".to_string()];
+        let links: Vec<String> = in_scope_links(&page, &base, &raw).iter().map(|u| u.to_string()).collect();
+        assert_eq!(links, vec!["https://x.com/api/author/Einstein/"]);
     }
 }
