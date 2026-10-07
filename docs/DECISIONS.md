@@ -447,3 +447,28 @@ complexity) · enum dispatch ✅ (one loop, no trait/`Send` detour; ideal for a 
 small set of backends) · Redis only (C).
 `complete` and `advance` are separate calls for both backends — safe because nobody
 can pop round k+1 until `advance` sets the round (the invariants, not a lock).
+
+## Decision 22 — `status -f`: **poll once a second, print on change**
+
+`status -f` calls the same `read_status` as `status` every 1 s, prints a line only when
+the rendered status changed, and exits after printing the `done` line.
+
+**Considered:** polling ✅ · pub/sub (`PUBLISH` after every URL; fire-and-forget,
+needs a dedicated subscriber connection and a read-then-subscribe handshake so a
+`done` isn't missed; changes the nodes) · keyspace notifications (changes the Redis
+config, same lost-message issues).
+
+**Why:** the spec endorses polling; it reuses tested code; no node or Redis changes.
+Cost: up to 1 s latency and one atomic read per second per follower (negligible).
+
+## Decision 23 — Logging: **`tracing` + `tracing-subscriber`**
+
+Round progress / job done / node start → `info`; truncated body → `warn`;
+broken links → `debug`. Logs go to stderr with UTC timestamps; results go to stdout.
+Level set by `RUST_LOG` (default `info`).
+
+**Considered:** keep `eprintln!` (no levels or timestamps) · `tracing` ✅ ·
+`log` + `env_logger` (older, simpler).
+
+**Why:** clean demo output by default with detail on demand; it's the tokio
+ecosystem's standard, the same one reqwest and hyper use.
