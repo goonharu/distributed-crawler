@@ -1,6 +1,6 @@
 /// BFS
 use std::collections::HashSet;
-
+use tracing::info;
 use anyhow::Result;
 use url::Url;
 
@@ -20,7 +20,7 @@ pub async fn crawl_site(base: &Url) -> Result<WebStats> {
     let mut round = 0;
 
     while !frontier.is_empty() {
-        eprintln!("round {round}: {} URLs", frontier.len());
+        info!("round {round}: {} URLs", frontier.len());
         let mut next = Vec::new();
         for url in &frontier {
             let result = crawl_url(&client, &rtt, base, url).await;

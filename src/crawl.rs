@@ -1,6 +1,7 @@
 // Crawling ONE URL
 use reqwest::Client;
 use url::Url;
+use tracing::{debug, warn};
 
 use crate::fetch::{fetch, FetchOutcome};
 use crate::parse::parse_html;
@@ -22,7 +23,7 @@ pub async fn crawl_url(client: &Client, rtt: &RttTable, base: &Url, url: &Url) -
         // 2xx HTML: parse it, count words, and return discovered links.
         FetchOutcome::Html { body, truncated } => {
             if truncated {
-                eprintln!("WARN truncated at 50 MB: {url}");
+               warn!("truncated at 50 MB: {url}");
             }
             let page = parse_html(&body);
             UrlResult {
@@ -42,7 +43,7 @@ pub async fn crawl_url(client: &Client, rtt: &RttTable, base: &Url, url: &Url) -
         },
         // 4xx/5xx or other errors: log it and return nothing.
         FetchOutcome::Broken { reason } => {
-            eprintln!("broken: {url} ({reason})");
+            debug!("broken: {url} ({reason})");
             UrlResult::default()
         }
     }

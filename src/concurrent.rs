@@ -1,5 +1,6 @@
 // Concurrent single process crawler
 
+use tracing::info;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -93,7 +94,7 @@ impl State {
 /// Crawl everything under `base` in this process, with the shared worker loop.
 pub async fn crawl_site(base: &Url) -> Result<WebStats> {
     let state = Arc::new(Mutex::new(State::new(base)));
-    eprintln!("round 0: 1 URLs");
+    info!("round 0: 1 URLs");
 
     let coords = (0..WORKERS)
         .map(|_| Coordinator::Memory { state: Arc::clone(&state), base: base.clone() })

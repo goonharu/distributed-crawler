@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::info;
 
 use anyhow::{Context, Result};
 use reqwest::Client;
@@ -35,8 +36,8 @@ async fn worker(mut coord: Coordinator, client: Client, rtt: Arc<RttTable>, id: 
 
         if coord.complete(&task, result).await? {
             match coord.advance(&task).await? {
-                Some(n) => eprintln!("job {} round {}: {n} URLs", task.job, task.round + 1),
-                None => eprintln!("job {} done after round {}", task.job, task.round),
+                Some(n) => info!("job {} round {}: {n} URLs", task.job, task.round + 1),
+                None => info!("job {} done after round {}", task.job, task.round),
             }
         }
     }
@@ -60,7 +61,7 @@ pub(crate) async fn run_pool(coords: Vec<Coordinator>) -> Result<()> {
 /// `crawl node`: join the cluster and crawl whatever jobs appear in Redis, forever.
 pub async fn run_node(redis_url: &str) -> Result<()> {
     let con = redis_coord::connect(redis_url).await?;
-    eprintln!("node connected to {redis_url}, running {WORKERS} workers");
+    info!("node connected to {redis_url}, running {WORKERS} workers");
     let coords = (0..WORKERS)
         .map(|_| Coordinator::Redis { con: con.clone(), bases: HashMap::new() })
         .collect();
