@@ -6,7 +6,7 @@ use distributed_crawler::redis_coord::{self, JobStats, Submitted};
 use distributed_crawler::{concurrent, urls, worker};
 use redis::aio::MultiplexedConnection;
 use std::time::{Duration, Instant};
-
+use tracing_subscriber::EnvFilter;
 
 /// How often `status -f` re-reads the job's progress.
 const FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
@@ -53,8 +53,20 @@ enum Command {
     },
 }
 
+/// Logs go to stderr with timestamps. Default level is `info`;
+/// override with e.g. `RUST_LOG=distributed_crawler=debug`.
+fn init_logging() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .init();
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    init_logging();
     let cli = Cli::parse();
     match cli.command {
         Command::Node => worker::run_node(&cli.redis).await,
