@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive", "env"] }
 rand = "0.10.3"
 redis = { version = "1.7.1", features = ["tokio-comp"] }
 reqwest = "0.13.5"

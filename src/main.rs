@@ -1,48 +1,101 @@
+// `crawl`: command-line interface to the distributed crawler.
+
 use anyhow::{bail, Result};
+use clap::{Parser, Subcommand};
 use distributed_crawler::redis_coord::{self, JobStats, Submitted};
 use distributed_crawler::{concurrent, urls, worker};
+use redis::aio::MultiplexedConnection;
+
+/// A distributed web crawler, Nodes and this CLI coordinate only through Redis.
+#[derive(Parser)]
+#[command(name = "crawl", version, about)]
+struct Cli {
+    /// Redis address
+    #[arg(long, global = true, env = "REDIS_URL", default_value = redis_coord::DEFAULT_REDIS_URL)]
+    redis: String,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Start a crawler node that joins the cluster
+    Node,
+    /// Submit URLs as crawl jobs; prints a job ID for each and returns right away.
+    Submit {
+        /// One or more URLs; each is both the start page and the base path.
+        #[arg(required = true)]
+        urls: Vec<String>,
+    },
+    /// Print a job's progress.
+    Status {
+        /// The job ID printed by `submit`.
+        job: String,
+        /// Keep printing updates until the job finishes.
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// Print a finished job's statisics.
+    Stats {
+        /// The job ID printed by `submit`.
+        job: String,
+    },
+    /// Crawl in this process only, without Redis
+    Local {
+        /// The URL to crawl (start page and base path).
+        url: String,
+    },
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let redis_url = std::env::var("REDIS_URL").unwrap_or_else(|_| redis_coord::DEFAULT_REDIS_URL.to_string());
-
-    match args.as_slice() {
-        ["node"] => worker::run_node(&redis_url).await,
-        ["submit", urls_given @ ..] if !urls_given.is_empty() => {
-            let mut con = redis_coord::connect(&redis_url).await?;
-            for raw in urls_given {
-                let base = urls::parse_base(raw)?;
-                match redis_coord::submit(&mut con, &base).await? {
-                    Submitted::New(id) => println!("job {id}  {base}"),
-                    Submitted::Existing(id) => println!("job {id}  {base}  (already submitted)"),
-                }
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Node => worker::run_node(&cli.redis).await,
+        Command::Submit { urls } => submit(&mut redis_coord::connect(&cli.redis).await?, &urls).await,
+        Command::Status { job, follow } => {
+            let mut con = redis_coord::connect(&cli.redis).await?;
+            if follow {
+                bail!("--follow arrives in Step B");
             }
+            status_once(&mut con, &job).await
+        }
+        Command::Stats { job } => stats(&mut redis_coord::connect(&cli.redis).await?, &job).await,
+        Command::Local { url } => {
+            println!("{}", concurrent::crawl_site(&urls::parse_base(&url)?).await?);
             Ok(())
         }
-        ["status", job] => {
-            let mut con = redis_coord::connect(&redis_url).await?;
-            match redis_coord::read_status(&mut con, job).await? {
-                Some(status) => println!("{status}"),
-                None => bail!("no such job: {job}"),
-            }
-            Ok(())
-        }
-        ["stats", job] => {
-            let mut con = redis_coord::connect(&redis_url).await?;
-            match redis_coord::read_stats(&mut con, job).await? {
-                JobStats::Done(stats) => println!("{stats}"),
-                JobStats::NotDone => println!("job {job} is not done yet"),
-                JobStats::NoSuchJob => bail!("no such job: {job}"),
-            }
-            Ok(())
-        }
-        ["local", url] => {
-            let stats = concurrent::crawl_site(&urls::parse_base(url)?).await?;
-            println!("{stats}");
-            Ok(())
-        }
-        _ => bail!("usage: crawl node | submit <url>... | status <job> | stats <job> | local <url>"),
     }
+}
+
+/// `crawl submit`: one line per URL, `job <id> <url>`.
+async fn submit(con: &mut MultiplexedConnection, raw_urls: &[String]) -> Result<()> {
+    for raw in raw_urls {
+        let base = urls::parse_base(raw)?;
+        match redis_coord::submit(con, &base).await? {
+            Submitted::New(job) => println!("job {job} {base}"),
+            Submitted::Existing(job) => println!("job {job} {base} (already exists)"),
+        }
+    }
+    Ok(())
+}
+
+/// `crawl status <job>`: one snapshot line.
+async fn status_once(con: &mut MultiplexedConnection, job: &str) -> Result<()> {
+    match redis_coord::read_status(con, job).await? {
+        Some(status) => println!("{status}"),
+        None => bail!("no such job: {job}"),
+    }
+    Ok(())
+}
+
+/// `crawl stats <job>`: the WebStats, or a clear "not yet".
+async fn stats(con: &mut MultiplexedConnection, job: &str) -> Result<()> {
+    match redis_coord::read_stats(con, job).await? {
+        JobStats::Done(stats) => println!("{stats}"),
+        JobStats::NotDone => println!("job {job} is not done yet (try `crawl status -f {job}`)"),
+        JobStats::NoSuchJob => bail!("no such job: {job}"),
+    }
+    Ok(())
 }
