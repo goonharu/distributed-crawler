@@ -5,6 +5,11 @@ use clap::{Parser, Subcommand};
 use distributed_crawler::redis_coord::{self, JobStats, Submitted};
 use distributed_crawler::{concurrent, urls, worker};
 use redis::aio::MultiplexedConnection;
+use std::time::{Duration, Instant};
+
+
+/// How often `status -f` re-reads the job's progress.
+const FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A distributed web crawler, Nodes and this CLI coordinate only through Redis.
 #[derive(Parser)]
@@ -57,9 +62,10 @@ async fn main() -> Result<()> {
         Command::Status { job, follow } => {
             let mut con = redis_coord::connect(&cli.redis).await?;
             if follow {
-                bail!("--follow arrives in Step B");
+                status_follow(&mut con, &job).await
+            } else {
+                status_once(&mut con, &job).await
             }
-            status_once(&mut con, &job).await
         }
         Command::Stats { job } => stats(&mut redis_coord::connect(&cli.redis).await?, &job).await,
         Command::Local { url } => {
@@ -98,4 +104,25 @@ async fn stats(con: &mut MultiplexedConnection, job: &str) -> Result<()> {
         JobStats::NoSuchJob => bail!("no such job: {job}"),
     }
     Ok(())
+}
+
+/// `crawl status -f <job>`: poll every second, print only when something changed,
+/// stop once the job is done.
+async fn status_follow(con: &mut MultiplexedConnection, job: &str) -> Result<()> {
+    let started = Instant::now();
+    let mut last_line: Option<String> = None;
+    loop {
+        let Some(status) = redis_coord::read_status(con, job).await? else {
+            bail!("no such job: {job}");
+        };
+        let line = status.to_string();
+        if last_line.as_deref() != Some(line.as_str()) {
+            println!("[{:>4}s] {line}", started.elapsed().as_secs());
+            last_line = Some(line);
+        }
+        if status.done {
+            return Ok(());
+        }
+        tokio::time::sleep(FOLLOW_INTERVAL).await;
+    }
 }
